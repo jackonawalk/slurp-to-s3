@@ -1,0 +1,175 @@
+# slurp-to-s3
+
+Back up your Mac's home folder to **your own S3 bucket** every hour. Old versions of changed and deleted files are kept for a year.
+
+- **Simple**: a plain mirror made with `aws s3 sync`. Your files sit in S3 as normal files you can browse.
+- **Can't be wiped by mistake**: the backup job's key can't delete old versions. A bad sync, ransomware or a leaked key can only *add* to the history.
+- **Cheap**: S3 Intelligent-Tiering moves files you don't touch to cheaper storage on its own. A budget alert emails you if costs go over what you set.
+- **Defined as code**: one CloudFormation stack, a few bash scripts and a launchd job. Nothing to click in the AWS console.
+- **Nothing to install**: you only need the AWS CLI. No Terraform, Node or Python.
+
+## Quick start
+
+You need macOS, an AWS account and **AWS CLI v2.32 or newer** ([install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)).
+
+```bash
+git clone https://github.com/<you>/slurp-to-s3.git
+cd slurp-to-s3
+./setup.sh
+```
+
+The setup script walks you through it:
+
+1. Sign in to AWS. If needed it runs `aws login`, which opens your browser.
+2. Choose settings. The defaults are fine.
+3. Create the bucket, a backup-only IAM user and an optional budget alert.
+4. Create the backup key and store it in your macOS Keychain.
+5. Show a preview of what will be backed up.
+6. Schedule hourly backups.
+
+Then do the **one manual step** below. That's it.
+
+### Full Disk Access (required, one time)
+
+macOS doesn't let background jobs read Desktop, Documents, Downloads, Mail, Messages or Photos unless you allow it. Apple doesn't allow this to be scripted.
+
+1. **System Settings → Privacy & Security → Full Disk Access**
+2. Click **+**, press **⌘⇧G**, type `/bin/bash`, then click **Open**.
+3. Make sure the **bash** toggle is on.
+
+Run `make status` afterwards. If access is still missing, it shows a warning.
+
+> Why bash? The scheduled job is a bash script started by launchd, and macOS gives the permission to the program launchd starts.
+
+## Everyday use
+
+| Command | What it does |
+|---|---|
+| `make status` | Shows whether backups are scheduled, how the last one went and recent log lines |
+| `make backup` | Backs up right now |
+| `make dry-run` | Shows what would be uploaded or deleted, without changing anything |
+| `make logs` | Follows today's log |
+| `make ls path=Documents` | Browses the backup |
+| `make restore path=Documents/taxes` | Restores the latest copy of a file or folder |
+| `make restore path=Documents/taxes at="2026-11-30 14:00"` | Restores a file or folder as it was at that time, including files deleted since |
+| `make versions path=Documents/notes.txt` | Lists every saved version of a file |
+| `make help` | Lists all commands |
+
+Restores **never overwrite your files**. They go to `~/Restore/<timestamp>/` unless you pass `to=/some/folder`. Paths are relative to your home folder.
+
+## How it works
+
+```
+launchd (every hour)
+  └─ scripts/backup.sh
+       ├─ reads the backup key from the macOS Keychain
+       └─ aws s3 sync ~ s3://<bucket>/<this-mac>/home --delete
+                                   │
+               ┌───────────────────┴───────────────────┐
+               │ S3 bucket (versioned, encrypted, private)│
+               │  current files  → Intelligent-Tiering   │
+               │  old versions   → kept 365 days, max 30 │
+               └─────────────────────────────────────────┘
+```
+
+- **Changed file:** the new copy is uploaded and the previous copy becomes an old version.
+- **Deleted file:** S3 records a *delete marker*, and the file is still restorable with `at=` for the retention period.
+- **Retention:** old versions are kept for `RETENTION_DAYS` (365 by default). Each file also keeps at most `MAX_VERSIONS_PER_FILE` old versions (30 by default), so files that change every hour, like app databases, don't pile up 8,760 copies a year. A file that changes rarely gets the full year.
+- **Several Macs** can share one bucket. Each Mac writes to its own folder (`BACKUP_NAME`).
+
+### What's in AWS
+
+Everything is in [`infra/template.yaml`](infra/template.yaml):
+
+| Resource | Details |
+|---|---|
+| S3 bucket `slurp-to-s3-<account>-<region>` | Versioned, SSE-S3 encryption, all public access blocked, HTTPS only. **Kept even if you delete the stack.** |
+| IAM user `slurp-to-s3-backup` | Can read and write objects in this one bucket. It **cannot** delete old versions or change the bucket's settings. |
+| AWS Budget (optional) | Emails you at 80% of your monthly limit (forecast) and 100% (actual) |
+
+The backup user's access key is created by `scripts/setup-credentials.sh` and goes straight into your login Keychain. It is never written to disk, to CloudFormation or to this repo. Run `make credentials` any time to rotate it.
+
+> **Why an access key instead of `aws login`?** `aws login` sessions expire after 12 hours, and a job that runs every hour for months can't open a browser. The key is limited to this one bucket and can't destroy history.
+
+## What's backed up
+
+Your whole home folder **except** the patterns in [`excludes.txt`](excludes.txt):
+
+- Caches and Trash
+- `node_modules`, virtualenvs and other build output
+- Docker and VM disk images
+- Files already in the cloud (iCloud Drive, Dropbox, Google Drive)
+
+Edit `excludes.txt` and the next run uses it. Check the result first with `make dry-run`.
+
+> **iCloud "Desktop & Documents" users:** those folders are stored inside `Library/Mobile Documents`, which is excluded by default. Remove that line from `excludes.txt` if you want them backed up here as well. Be aware this downloads any cloud-only files to your Mac.
+
+## Settings
+
+`./setup.sh` writes `config.env` (gitignored). You can also edit it directly. See [`config.env.example`](config.env.example):
+
+| Setting | Default | |
+|---|---|---|
+| `ADMIN_PROFILE` | – | AWS CLI profile used for deploying and managing keys |
+| `REGION` | – | Region for the bucket |
+| `BACKUP_NAME` | Mac's LocalHostName | This Mac's folder in the bucket |
+| `RETENTION_DAYS` | 365 | Days to keep old versions |
+| `MAX_VERSIONS_PER_FILE` | 30 | Maximum old versions kept per file |
+| `BACKUP_INTERVAL_MINUTES` | 60 | How often to back up |
+| `SKIP_ON_BATTERY` | false | Skip scheduled runs while on battery |
+| `BUDGET_EMAIL` / `BUDGET_USD` | blank / 10 | Monthly cost alert (blank = off) |
+
+After changing settings, apply them:
+
+- Retention or budget settings: `make deploy`
+- Interval: `make install`
+
+## Costs
+
+These are rough figures for about 150 GB in us-east-1 or us-east-2:
+
+| | Approx. |
+|---|---|
+| Storage, first month (Standard-equivalent) | ~$3.50/mo |
+| Storage after ~3 months (Intelligent-Tiering moves cold files down) | ~$1–2/mo |
+| Hourly sync (file listing requests) | ~$2–4/mo |
+| First upload (one PUT request per file) | ~$5 one-time |
+| Old versions | Depends on how much changes; also tiered |
+
+Restoring is cheap, but downloading data out of AWS costs about $0.09/GB after the first 100 GB each month. Set `BUDGET_EMAIL` to be told before anything surprises you.
+
+## Restoring on a new Mac
+
+1. Install the AWS CLI, clone this repo and run `aws login --profile <your-profile>`.
+2. Copy over your old `config.env`, or run `./setup.sh` and give the same profile, region and stack name. Re-deploying is safe because it finds the existing stack.
+3. Find your old Mac's folder: `./scripts/restore.sh --machines`
+4. Restore it: `make restore path=Documents machine=<old-mac-name>`. Restores use your admin login when there's no key in the Keychain.
+
+## Limitations
+
+- **This is a file mirror, not a disk image.** Permissions, extended attributes, Finder tags, empty folders and symlinks aren't kept. Apps and macOS itself aren't backed up. Reinstall them, then restore your files.
+- **Open files can be caught mid-write.** Live databases (for example app SQLite files or a local MySQL) may be copied in an inconsistent state. Back them up with their own dump tool if they matter.
+- **Excluding a path later doesn't remove what's already in S3.**
+- **The first upload is slow.** About 150 GB takes around 7 hours at 50 Mbit/s. Later runs only upload changes, though each run still scans every file.
+
+## Uninstall
+
+```bash
+make uninstall            # stop scheduled backups
+make forget-credentials   # remove the key from Keychain
+aws cloudformation delete-stack --stack-name slurp-to-s3 --profile <profile> --region <region>
+```
+
+Deleting the stack removes the IAM user and budget but **keeps the bucket and your backups**. Delete the bucket yourself in the S3 console if you really want to.
+
+## Development
+
+```bash
+make lint    # cfn-lint + shellcheck (uses uvx if they aren't installed)
+```
+
+CI runs the same checks on every pull request. The scripts target the bash 3.2 that ships with macOS.
+
+## License
+
+MIT

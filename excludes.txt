@@ -1,0 +1,71 @@
+# Paths NOT backed up. One pattern per line, relative to your home folder.
+# `*` matches anything, including `/`, so "*/node_modules/*" matches at any depth.
+# Lines starting with # are comments. Takes effect on the next backup.
+#
+# Note: excluding something later does NOT delete copies already in S3; they
+# simply stop being updated.
+
+# --- Trash and caches (regenerated automatically) ---
+.Trash/*
+Library/Caches/*
+Library/Logs/*
+Library/Saved Application State/*
+Library/Containers/*/Data/Library/Caches/*
+Library/Application Support/*/Cache/*
+Library/Application Support/*/Code Cache/*
+Library/Application Support/*/GPUCache/*
+Library/Application Support/*/CachedData/*
+Library/Application Support/*/Service Worker/CacheStorage/*
+Library/Application Support/com.apple.wallpaper/aerials/*
+.cache/*
+*.DS_Store
+
+# --- Files already in the cloud (iCloud Drive, Dropbox, Google Drive, OneDrive) ---
+# Backing these up would download every cloud-only file to your Mac first.
+# If you use "Desktop & Documents in iCloud", those folders live here too.
+Library/Mobile Documents/*
+Library/CloudStorage/*
+
+# --- Virtual machines and containers (huge, rebuildable) ---
+Library/Containers/com.docker.docker/*
+Library/Group Containers/group.com.docker/*
+Library/Application Support/Claude/vm_bundles/*
+Library/Application Support/Claude/claude-code-vm/*
+.docker/*/*.raw
+.orbstack/*
+.colima/*
+.lima/*
+*.vmdk
+*.qcow2
+*.vdi
+
+# --- Developer dependencies and build output (reinstallable) ---
+*/node_modules/*
+*/.venv/*
+*/venv/*
+*/__pycache__/*
+*/.pytest_cache/*
+*/.mypy_cache/*
+*/.ruff_cache/*
+*/.next/*
+*/.nuxt/*
+*/.turbo/*
+*/.parcel-cache/*
+*/.terraform/*
+*/vendor/*
+*/target/debug/*
+*/target/release/*
+.npm/*
+.pnpm-store/*
+Library/pnpm/*
+.yarn/berry/cache/*
+.bun/install/cache/*
+.gradle/caches/*
+.m2/repository/*
+.cargo/registry/*
+.rustup/*
+go/pkg/mod/*
+.terraform.d/plugin-cache/*
+.terraform-data/*
+.ollama/models/*
+Library/Developer/*

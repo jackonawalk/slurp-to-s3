@@ -1,0 +1,4 @@
+# Scripts source scripts/lib.sh relative to their own location.
+source-path=SCRIPTDIR
+source-path=SCRIPTDIR/scripts
+external-sources=true

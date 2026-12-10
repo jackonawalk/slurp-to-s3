@@ -1,0 +1,5 @@
+# Personal settings and generated state - never commit these.
+config.env
+.stack-outputs.env
+*.log
+.DS_Store

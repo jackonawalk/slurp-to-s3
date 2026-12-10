@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by scripts/install-agent.sh. Edit the template, not the installed copy. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>__LABEL__</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__BACKUP_SCRIPT__</string>
+  </array>
+
+  <!-- Every N seconds. Runs missed while asleep are coalesced into one on wake. -->
+  <key>StartInterval</key>
+  <integer>__INTERVAL_SECONDS__</integer>
+  <key>RunAtLoad</key>
+  <false/>
+
+  <!-- Be a polite background citizen. -->
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>Nice</key>
+  <integer>10</integer>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>__PATH__</string>
+  </dict>
+
+  <!-- backup.sh writes its own dated logs; this only catches early failures. -->
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/launchd.log</string>
+</dict>
+</plist>

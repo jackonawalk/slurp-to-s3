@@ -1,0 +1,191 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  slurp-to-s3 - versioned S3 bucket + least-privilege IAM user for hourly
+  `aws s3 sync` backups of a Mac home folder. Modified/deleted files are kept
+  as noncurrent versions for a fixed retention window; the backup user cannot
+  delete versions, so history survives a leaked key or a bad sync.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: launchd agent on Mac -> aws s3 sync (IAM user key from Keychain) -> versioned bucket; lifecycle prunes history
+    must:
+      - backup user must never get s3:DeleteObjectVersion or bucket-config perms (history protection)
+      - bucket must stay versioned; suspending versioning breaks retention guarantees
+    ref:
+      - at: README.md
+        has: usage, retention semantics, cost notes
+
+Parameters:
+  RetentionDays:
+    Type: Number
+    Default: 365
+    MinValue: 1
+    Description: Days to keep previous versions of modified or deleted files.
+  MaxVersionsPerFile:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 100
+    Description: >-
+      Max previous versions kept per file. Caps cost for files that change
+      every hour; rarely-changed files still get the full retention window.
+  BudgetEmail:
+    Type: String
+    Default: ""
+    Description: Email for monthly AWS cost alerts. Leave empty to skip the budget.
+  BudgetLimitUsd:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: Monthly account-wide cost budget in USD.
+
+Conditions:
+  HasBudgetEmail: !Not [!Equals [!Ref BudgetEmail, ""]]
+
+Resources:
+  BackupBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: holds the mirror under <machine>/home/; Intelligent-Tiering set per-object by the client (no lifecycle transition needed); SSE-S3 over KMS = $0 & no key mgmt
+        must:
+          - Retain on delete/replace - this is the only copy of backup history
+          - name derived from stack+account+region; scripts compute/cache it, renaming orphans history
+        mutable: review-required
+        mutability:
+          LifecycleConfiguration: change-with-constraints
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-${AWS::AccountId}-${AWS::Region}"
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      LifecycleConfiguration:
+        Rules:
+          # Every previous version (edits and deletions) is kept for RetentionDays.
+          - Id: expire-history-after-retention
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: !Ref RetentionDays
+          # ...but never more than MaxVersionsPerFile previous versions per file.
+          # S3 applies whichever expiration comes first.
+          - Id: cap-versions-per-file
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 1
+              NewerNoncurrentVersions: !Ref MaxVersionsPerFile
+          # Housekeeping: drop delete markers once history behind them is gone,
+          # and abandoned multipart uploads (interrupted large-file uploads).
+          - Id: housekeeping
+            Status: Enabled
+            ExpiredObjectDeleteMarker: true
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+
+  BackupBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref BackupBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt BackupBucket.Arn
+              - !Sub "${BackupBucket.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  BackupUser:
+    Type: AWS::IAM::User
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: launchd runs unattended for months; `aws login` sessions expire after 12h, so a scoped long-term key (stored in Keychain by scripts/setup-credentials.sh, never in CFN) is the pragmatic choice. Roles Anywhere rejected as too heavy for a personal Mac.
+        must:
+          - no AWS::IAM::AccessKey here - secret would leak into stack outputs/state
+          - read-only on versions (Get/ListVersions for restore) but NEVER DeleteObjectVersion
+        mutable: review-required
+    Properties:
+      UserName: !Sub "${AWS::StackName}-backup"
+      Policies:
+        - PolicyName: backup-bucket-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ListBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                  - s3:GetBucketLocation
+                Resource: !GetAtt BackupBucket.Arn
+              - Sid: ReadWriteCurrentObjects
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub "${BackupBucket.Arn}/*"
+
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Condition: HasBudgetEmail
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: account-wide guardrail for a personal account; first 2 budgets are free
+        mutable: free-to-tune
+    Properties:
+      Budget:
+        BudgetName: !Sub "${AWS::StackName}-monthly"
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref BudgetLimitUsd
+          Unit: USD
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetEmail
+
+Outputs:
+  BucketName:
+    Description: Backup bucket name.
+    Value: !Ref BackupBucket
+  BackupUserName:
+    Description: IAM user the backup job authenticates as.
+    Value: !Ref BackupUser
