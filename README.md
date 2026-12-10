@@ -2,7 +2,8 @@
 
 Back up your Mac's home folder to **your own S3 bucket** every hour. Old versions of changed and deleted files are kept for a year.
 
-- **Simple**: a plain mirror made with `aws s3 sync`. Your files sit in S3 as normal files you can browse.
+- **Simple**: a plain mirror made with the AWS CLI. Your files sit in S3 as normal files you can browse.
+- **Light**: hourly runs use the built-in `find` to spot changed files in seconds, skipping `node_modules` and caches without walking them, and upload only those. A full `aws s3 sync` runs once a day to catch everything else.
 - **Can't be wiped by mistake**: the backup job's key can't delete old versions. A bad sync, ransomware or a leaked key can only *add* to the history.
 - **Cheap**: S3 Intelligent-Tiering moves files you don't touch to cheaper storage on its own. A budget alert emails you if costs go over what you set.
 - **Defined as code**: one CloudFormation stack, a few bash scripts and a launchd job. Nothing to click in the AWS console.
@@ -46,7 +47,8 @@ Run `make status` afterwards. If access is still missing, it shows a warning.
 | Command | What it does |
 |---|---|
 | `make status` | Shows whether backups are scheduled, how the last one went and recent log lines |
-| `make backup` | Backs up right now |
+| `make backup` | Backs up right now (a quick run, or a full sync if one is due) |
+| `make full-backup` | Runs a full sync right now, which also picks up deletions and moved files |
 | `make dry-run` | Shows what would be uploaded or deleted, without changing anything |
 | `make logs` | Follows today's log |
 | `make ls path=Documents` | Browses the backup |
@@ -61,17 +63,23 @@ Restores **never overwrite your files**. They go to `~/Restore/<timestamp>/` unl
 
 ```
 launchd (every hour)
-  └─ scripts/backup.sh
-       ├─ reads the backup key from the macOS Keychain
-       └─ aws s3 sync ~ s3://<bucket>/<this-mac>/home --delete
+  └─ scripts/backup.sh  (reads the backup key from the macOS Keychain)
+       ├─ quick run (most hours)
+       │    find ~ -newer <last run>, skipping excluded folders
+       │    → clone changed files into a staging folder (APFS, instant, no extra space)
+       │    → aws s3 cp --recursive staging s3://<bucket>/<this-mac>/home
+       └─ full sync (first run, then every 24h)
+            aws s3 sync ~ s3://<bucket>/<this-mac>/home --delete
                                    │
-               ┌───────────────────┴───────────────────┐
+               ┌───────────────────┴─────────────────────┐
                │ S3 bucket (versioned, encrypted, private)│
-               │  current files  → Intelligent-Tiering   │
-               │  old versions   → kept 365 days, max 30 │
-               └─────────────────────────────────────────┘
+               │  current files  → Intelligent-Tiering    │
+               │  old versions   → kept 365 days, max 30  │
+               └──────────────────────────────────────────┘
 ```
 
+- **Quick runs** cost almost nothing. `find` skips excluded folders without walking them, and since nothing lists the bucket there are no request charges. In testing it found changed files across 350k files in 0.2 s using under 2 MB of memory, compared with 111 s and ~100 MB for a full `aws s3 sync` scan.
+- **Full syncs** (`FULL_SYNC_HOURS`, 24 by default) are what make the backup an exact mirror. They upload files a quick run can't see, because their modification date is older than the last run (moved in, unzipped or copied with dates preserved), and they record deletions. A full sync also runs if a quick run finds more than 20,000 changed files.
 - **Changed file:** the new copy is uploaded and the previous copy becomes an old version.
 - **Deleted file:** S3 records a *delete marker*, and the file is still restorable with `at=` for the retention period.
 - **Retention:** old versions are kept for `RETENTION_DAYS` (365 by default). Each file also keeps at most `MAX_VERSIONS_PER_FILE` old versions (30 by default), so files that change every hour, like app databases, don't pile up 8,760 copies a year. A file that changes rarely gets the full year.
@@ -116,6 +124,8 @@ Edit `excludes.txt` and the next run uses it. Check the result first with `make 
 | `RETENTION_DAYS` | 365 | Days to keep old versions |
 | `MAX_VERSIONS_PER_FILE` | 30 | Maximum old versions kept per file |
 | `BACKUP_INTERVAL_MINUTES` | 60 | How often to back up |
+| `FULL_SYNC_HOURS` | 24 | How often a full `aws s3 sync --delete` runs. Deletions and moved-in files reach S3 within this time. |
+| `UPLOAD_CONCURRENCY` | 4 | Parallel uploads (the AWS CLI's default is 10). Peak memory is roughly N × 8 MB + ~100 MB. |
 | `SKIP_ON_BATTERY` | false | Skip scheduled runs while on battery |
 | `BUDGET_EMAIL` / `BUDGET_USD` | blank / 10 | Monthly cost alert (blank = off) |
 
@@ -132,7 +142,7 @@ These are rough figures for about 150 GB in us-east-1 or us-east-2:
 |---|---|
 | Storage, first month (Standard-equivalent) | ~$3.50/mo |
 | Storage after ~3 months (Intelligent-Tiering moves cold files down) | ~$1–2/mo |
-| Hourly sync (file listing requests) | ~$2–4/mo |
+| Daily full sync (file listing requests) | ~$0.15/mo. Quick runs list nothing. |
 | First upload (one PUT request per file) | ~$5 one-time |
 | Old versions | Depends on how much changes; also tiered |
 
@@ -150,7 +160,8 @@ Restoring is cheap, but downloading data out of AWS costs about $0.09/GB after t
 - **This is a file mirror, not a disk image.** Permissions, extended attributes, Finder tags, empty folders and symlinks aren't kept. Apps and macOS itself aren't backed up. Reinstall them, then restore your files.
 - **Open files can be caught mid-write.** Live databases (for example app SQLite files or a local MySQL) may be copied in an inconsistent state. Back them up with their own dump tool if they matter.
 - **Excluding a path later doesn't remove what's already in S3.**
-- **The first upload is slow.** About 150 GB takes around 7 hours at 50 Mbit/s. Later runs only upload changes, though each run still scans every file.
+- **The first upload is slow.** About 150 GB takes around 7 hours at 50 Mbit/s. Later runs only upload what changed.
+- **Deletions and moved-in files can take up to `FULL_SYNC_HOURS` to reach S3.** Quick runs only see files whose contents changed. Lower the setting if that matters to you; a full sync takes a few minutes of CPU for a large home folder. Run `make full-backup` to force one right away.
 
 ## Uninstall
 

@@ -8,7 +8,7 @@ S := ./scripts
 
 restore_args = $(if $(at),--at "$(at)") $(if $(to),--to "$(to)") $(if $(machine),--machine "$(machine)")
 
-.PHONY: help setup deploy credentials forget-credentials backup dry-run install uninstall \
+.PHONY: help setup deploy credentials forget-credentials backup full-backup dry-run install uninstall \
         status logs restore versions ls lint
 
 help: ## Show this help
@@ -26,8 +26,11 @@ credentials: ## Create or rotate the backup key (stored in Keychain)
 forget-credentials: ## Remove the backup key from Keychain (does not delete it in AWS)
 	@source $(S)/lib.sh && load_config && keychain_delete access-key-id && keychain_delete secret-access-key && ok "Removed from Keychain"
 
-backup: ## Back up now (DRYRUN=1 to preview)
+backup: ## Back up now (quick run, or full sync when one is due)
 	@$(S)/backup.sh
+
+full-backup: ## Full sync now: also catches deletions and moved-in files
+	@FULL=1 $(S)/backup.sh
 
 dry-run: ## Preview what a backup would upload/delete
 	@DRYRUN=1 $(S)/backup.sh

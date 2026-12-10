@@ -1,5 +1,6 @@
 # Personal settings and generated state - never commit these.
 config.env
 .stack-outputs.env
+.aws-backup-config
 *.log
 .DS_Store

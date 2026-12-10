@@ -22,15 +22,22 @@ else
   warn "Not scheduled (run make install)"
 fi
 
-if [[ -f "$LOG_DIR/last-run" ]]; then
-  IFS=$'\t' read -r when status rc duration <"$LOG_DIR/last-run"
+last_run="$STATE_DIR/$BACKUP_NAME.last-run"
+if [[ -f "$last_run" ]]; then
+  IFS=$'\t' read -r when status rc duration mode <"$last_run"
   case "$status" in
-    ok)      ok   "Last backup: $when, took $duration" ;;
-    partial) warn "Last backup: $when, took $duration, some files skipped" ;;
-    *)       warn "Last backup FAILED: $when (exit $rc)" ;;
+    ok)      ok   "Last backup: $when ($mode), took $duration" ;;
+    partial) warn "Last backup: $when ($mode), took $duration, some files skipped" ;;
+    *)       warn "Last backup FAILED: $when ($mode, exit $rc)" ;;
   esac
 else
   warn "No completed backup yet"
+fi
+full_stamp="$STATE_DIR/$BACKUP_NAME.last-full-sync"
+if [[ -f "$full_stamp" ]]; then
+  ok "Last full sync: $(date -r "$(stat -f %m "$full_stamp")" '+%Y-%m-%d %H:%M') (every ${FULL_SYNC_HOURS}h; quick runs in between)"
+else
+  warn "No full sync yet; the next backup will be a full sync"
 fi
 
 # Logs are named backup-YYYY-MM-DD.log, so the last one in sort order is newest.
