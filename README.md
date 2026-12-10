@@ -162,6 +162,24 @@ Restoring is cheap, but downloading data out of AWS costs about $0.09/GB after t
 - **Excluding a path later doesn't remove what's already in S3.**
 - **The first upload is slow.** About 150 GB takes around 7 hours at 50 Mbit/s. Later runs only upload what changed.
 - **Deletions and moved-in files can take up to `FULL_SYNC_HOURS` to reach S3.** Quick runs only see files whose contents changed. Lower the setting if that matters to you; a full sync takes a few minutes of CPU for a large home folder. Run `make full-backup` to force one right away.
+- **Keep the repo where you installed it.** The scheduled job runs `scripts/backup.sh` from this folder. If you move or rename the folder, run `make install` again.
+- **Closing the lid pauses backups.** Full syncs keep the Mac from *idle* sleeping, but a closed lid still sleeps it. An interrupted sync picks up where it left off on the next run.
+
+## Troubleshooting
+
+Start with `make status`, then look at the log:
+
+| File | What's in it |
+|---|---|
+| `~/Library/Logs/slurp-to-s3/backup-YYYY-MM-DD.log` | One log per day, kept 30 days. Each run starts with a context line: version, AWS CLI version, quick or full mode and the reason, settings. Then changed files (first 10), AWS errors and skipped files, unreadable folders, and how the run ended. |
+| `~/Library/Logs/slurp-to-s3/launchd.log` | Output from launchd itself. Usually empty; check it if the daily log shows no runs at all. |
+| `~/Library/Application Support/slurp-to-s3/<machine>.last-changed.txt` | Every file the latest quick run uploaded |
+| `~/Library/Application Support/slurp-to-s3/<machine>.find-errors.txt` | Paths the latest quick run couldn't read |
+
+- **Unexpected script failures** are logged as `ERROR: line N: <command> exited X`, followed by `Backup ABORTED`, and you get a notification.
+- **Trace a run:** `SLURP_DEBUG=1 make backup` logs every command the script runs. `SLURP_DEBUG=2` also adds the AWS CLI's own debug output (very verbose). The backup key is never written to the log.
+- **"Can't read ~/Documents" notifications** mean Full Disk Access is missing. See [Full Disk Access](#full-disk-access-required-one-time).
+- **Nothing runs at all:** check that the job is loaded with `launchctl print gui/$(id -u)/com.slurp-to-s3.backup`, and run `make install` to reload it.
 
 ## Uninstall
 

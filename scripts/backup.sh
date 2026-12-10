@@ -13,15 +13,35 @@
 #                      and files that arrive with old modification dates (moved
 #                      in, unzipped) that quick runs can't see.
 #
-# DRYRUN=1 previews a full sync without uploading or deleting anything.
+# Environment switches:
+#   DRYRUN=1        preview a full sync without uploading or deleting anything
+#   FULL=1          force a full sync
+#   SLURP_DEBUG=1   trace every command into the log (SLURP_DEBUG=2 adds the
+#                   AWS CLI's own --debug output; very verbose)
 # shellcheck source=scripts/lib.sh
 source "$(dirname "$0")/lib.sh"
+
+# ---- logging first, so even config errors end up in the log ----
+mkdir -p "$LOG_DIR" "$STATE_DIR"
+LOG_FILE="$LOG_DIR/backup-$(date +%Y-%m-%d).log"
+if [[ -t 1 ]]; then launched_by=terminal; else launched_by=launchd; fi
+# Interactive runs: show output and log it. launchd runs: just log.
+if [[ -t 1 ]]; then exec > >(tee -a "$LOG_FILE") 2>&1; else exec >>"$LOG_FILE" 2>&1; fi
+log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+
+# Any command that fails unexpectedly is logged with its line number before
+# `set -e` stops the script; the EXIT trap below then records the abort.
+set -E
+trap 'log "ERROR: line $LINENO: \`$BASH_COMMAND\` exited $?"' ERR
+
+if [[ "${SLURP_DEBUG:-0}" != 0 ]]; then
+  PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
+  set -x
+fi
 
 load_config
 load_state
 
-mkdir -p "$LOG_DIR" "$STATE_DIR"
-LOG_FILE="$LOG_DIR/backup-$(date +%Y-%m-%d).log"
 LAST_RUN_FILE="$STATE_DIR/$BACKUP_NAME.last-run"
 LOCK_FILE="$LOG_DIR/backup.lock"
 # What to back up. SLURP_SOURCE is for testing only; backups are of $HOME.
@@ -30,13 +50,11 @@ SOURCE="${SLURP_SOURCE:-$HOME}"
 RUN_STAMP="$STATE_DIR/$BACKUP_NAME.run-start"            # touched when this run starts
 CHANGE_STAMP="$STATE_DIR/$BACKUP_NAME.last-change-stamp" # mtime = start of last successful run
 FULL_STAMP="$STATE_DIR/$BACKUP_NAME.last-full-sync"      # mtime = start of last successful full sync
+CHANGED_TXT="$STATE_DIR/$BACKUP_NAME.last-changed.txt"   # readable list from the latest quick run
+FIND_ERRORS="$STATE_DIR/$BACKUP_NAME.find-errors.txt"    # paths find couldn't read, latest quick run
 STAGING="$STATE_DIR/staging"
 CHANGED_LIST="$STATE_DIR/changed.list"
 QUICK_MAX_FILES=20000                       # more changes than this -> just do a full sync
-
-# Interactive runs: show output and log it. launchd runs: just log.
-if [[ -t 1 ]]; then exec > >(tee -a "$LOG_FILE") 2>&1; else exec >>"$LOG_FILE" 2>&1; fi
-log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 clear_staging() {
   # Only ever delete our own staging folder. It holds clones, so removing it
@@ -45,12 +63,28 @@ clear_staging() {
   rm -rf "$STAGING"
 }
 
+have_lock=""; finished=""
+# shellcheck disable=SC2329  # invoked via `trap on_exit EXIT`
+on_exit() {
+  local rc=$?
+  trap - ERR   # cleanup is best effort; don't log its own hiccups as errors
+  if [[ -n "$have_lock" ]]; then rm -f "$LOCK_FILE"; fi
+  clear_staging
+  if [[ -z "$finished" && $rc -ne 0 ]]; then
+    log "Backup ABORTED unexpectedly (exit $rc); see the ERROR line above. Re-run with SLURP_DEBUG=1 for a full trace."
+    { printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "failed" "$rc" "-" "${mode:-unknown}" \
+        >"$LAST_RUN_FILE"; } 2>/dev/null || true
+    notify "slurp-to-s3 backup failed" "The backup script stopped unexpectedly. See $LOG_FILE"
+  fi
+}
+trap on_exit EXIT
+
 # One backup at a time. shlock clears stale locks left by dead processes.
 if ! shlock -f "$LOCK_FILE" -p $$; then
   log "Another backup is still running (pid $(cat "$LOCK_FILE" 2>/dev/null)); skipping."
   exit 0
 fi
-trap 'rm -f "$LOCK_FILE"; clear_staging' EXIT
+have_lock=1
 
 if [[ "$SKIP_ON_BATTERY" == "true" && -z "${DRYRUN:-}" ]] && pmset -g batt | grep -q "Battery Power"; then
   log "On battery power and SKIP_ON_BATTERY=true; skipping."
@@ -68,14 +102,17 @@ if [[ -n "$fda_missing" ]]; then
   notify "slurp-to-s3" "Can't read$fda_missing. Grant Full Disk Access (see README)."
 fi
 
+# Never trace the Keychain secret into the log.
+{ set +x; } 2>/dev/null
 use_backup_credentials
+[[ "${SLURP_DEBUG:-0}" != 0 ]] && set -x
 
 # ---- excludes: one list, used both by `find` (quick) and `aws` (full) ----
 patterns=()
 while IFS= read -r line || [[ -n "$line" ]]; do
   line="${line%%#*}"                                   # strip comments
   line="$(printf '%s' "$line" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
-  [[ -n "$line" ]] && patterns+=("$line")
+  if [[ -n "$line" ]]; then patterns+=("$line"); fi
 done <"$EXCLUDES_FILE"
 patterns+=("Library/Application Support/slurp-to-s3/*")   # our own state/staging
 
@@ -84,6 +121,17 @@ for p in "${patterns[@]}"; do aws_excludes+=(--exclude "$p"); done
 
 dest="$(remote_root "$BACKUP_NAME")"
 common_args=(--no-follow-symlinks --storage-class INTELLIGENT_TIERING --no-progress "${aws_excludes[@]}")
+[[ "${SLURP_DEBUG:-0}" == 2 ]] && common_args+=(--debug)
+
+# ---- one context line per run: answers "what was it running with?" ----
+version=unknown
+# Only call git if the developer tools are installed; otherwise the `git` stub
+# would pop up an install dialog every hour.
+if [[ -d "$REPO_DIR/.git" ]] && xcode-select -p >/dev/null 2>&1; then
+  version="$(git -C "$REPO_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
+fi
+log "Run started: slurp-to-s3 $version | $(aws --version 2>&1 | cut -d' ' -f1) | by $launched_by (pid $$) |" \
+    "$SOURCE -> $dest | concurrency $UPLOAD_CONCURRENCY | full sync every ${FULL_SYNC_HOURS}h | ${#patterns[@]} excludes"
 
 touch "$RUN_STAMP"
 start=$(date +%s)
@@ -93,7 +141,7 @@ if [[ -n "${DRYRUN:-}" ]]; then
   plan_file="$LOG_DIR/dryrun-$(date +%Y%m%d-%H%M%S).txt"
   log "DRY RUN (full sync): $SOURCE -> $dest (nothing will be uploaded or deleted)"
   log "Scanning files; this can take a few minutes for a large home folder..."
-  set +e; aws s3 sync "$SOURCE" "$dest" --delete "${common_args[@]}" --dryrun >"$plan_file" 2>&1; set -e
+  caffeinate -i aws s3 sync "$SOURCE" "$dest" --delete "${common_args[@]}" --dryrun >"$plan_file" 2>&1 || true
   uploads=$(grep -c '^(dryrun) upload:' "$plan_file" || true)
   deletes=$(grep -c '^(dryrun) delete:' "$plan_file" || true)
   log "Would upload $uploads file(s) and delete $deletes remote file(s). Full list: $plan_file"
@@ -101,8 +149,9 @@ if [[ -n "${DRYRUN:-}" ]]; then
   grep '^(dryrun) upload:' "$plan_file" \
     | sed -E "s#.* to ${dest//./\\.}/##" \
     | awk -F/ '{ if (NF<=2) k=$1; else if ($1=="Library") k=$1"/"$2"/"$3; else k=$1"/"$2; c[k]++ } END { for (k in c) printf "%8d  %s\n", c[k], k }' \
-    | sort -rn | head -25
+    | sort -rn | head -25 || true
   grep -v '^(dryrun) ' "$plan_file" | head -20 || true
+  finished=1
   exit 0
 fi
 
@@ -113,7 +162,7 @@ elif [[ ! -f "$CHANGE_STAMP" || ! -f "$FULL_STAMP" ]]; then mode=full; why="firs
 elif [[ -n "$(find "$FULL_STAMP" -mmin +$(( FULL_SYNC_HOURS * 60 )))" ]]; then mode=full; why="scheduled every ${FULL_SYNC_HOURS}h"
 fi
 
-files_uploaded=""
+rc=0; files_uploaded=""
 if [[ "$mode" == quick ]]; then
   # Excludes ending in "/*" are folders: prune them so find never descends.
   # Others are file patterns. find's -path `*` matches across "/", exactly like
@@ -126,48 +175,52 @@ if [[ "$mode" == quick ]]; then
 
   find "$SOURCE" \( "${prune[@]}" \) -prune -o \
        -type f -newer "$CHANGE_STAMP" ! \( "${file_excl[@]}" \) -print0 \
-       >"$CHANGED_LIST" 2>"$STATE_DIR/find-errors.txt" || true
+       >"$CHANGED_LIST" 2>"$FIND_ERRORS" || true
   changed=$(tr -cd '\0' <"$CHANGED_LIST" | wc -c | tr -d ' ')
+
+  find_errs=$(wc -l <"$FIND_ERRORS" | tr -d ' ')
+  if (( find_errs > 0 )); then
+    log "WARNING: $find_errs path(s) couldn't be read while looking for changes; they may be missed until access is fixed. First 5 (full list: $FIND_ERRORS):"
+    head -5 "$FIND_ERRORS" | sed 's/^/    /'
+  fi
 
   if (( changed > QUICK_MAX_FILES )); then
     mode=full; why="$changed changed files (over $QUICK_MAX_FILES)"
   elif (( changed == 0 )); then
-    rc=0; files_uploaded=0
+    files_uploaded=0
     log "Quick backup: no changes."
   else
-    log "Quick backup: $changed changed file(s) -> $dest"
+    tr '\0' '\n' <"$CHANGED_LIST" | sed "s#^$SOURCE/##" >"$CHANGED_TXT"
+    log "Quick backup: $changed changed file(s) -> $dest. First 10 (full list: $CHANGED_TXT):"
+    head -10 "$CHANGED_TXT" | sed 's/^/    /'
     clear_staging; mkdir -p "$STAGING"
     copied=0; failed=0
     while IFS= read -r -d '' f; do
       rel="${f#"$SOURCE"/}"
-      [[ "$rel" == */* ]] && { [[ -d "$STAGING/${rel%/*}" ]] || mkdir -p "$STAGING/${rel%/*}"; }
+      if [[ "$rel" == */* && ! -d "$STAGING/${rel%/*}" ]]; then mkdir -p "$STAGING/${rel%/*}"; fi
       # -c = APFS clone (instant, shares blocks); fall back to a normal copy.
       if cp -c -p "$f" "$STAGING/$rel" 2>/dev/null || cp -p "$f" "$STAGING/$rel" 2>/dev/null; then
         copied=$((copied + 1))
       else
         failed=$((failed + 1))   # vanished or unreadable; the next full sync retries
+        log "    couldn't read: ${f#"$SOURCE"/}"
       fi
     done <"$CHANGED_LIST"
 
-    set +e
-    aws s3 cp "$STAGING" "$dest" --recursive "${common_args[@]}" --only-show-errors
-    rc=$?
-    set -e
+    caffeinate -i aws s3 cp "$STAGING" "$dest" --recursive "${common_args[@]}" --only-show-errors || rc=$?
     clear_staging
     files_uploaded=$copied
     if (( failed > 0 )); then
       log "$failed file(s) changed but couldn't be read; the next full sync will retry them."
-      (( rc == 0 )) && rc=2
+      if (( rc == 0 )); then rc=2; fi
     fi
   fi
 fi
 
 if [[ "$mode" == full ]]; then
   log "Full sync ($why): $SOURCE -> $dest"
-  set +e
-  aws s3 sync "$SOURCE" "$dest" --delete "${common_args[@]}" --only-show-errors
-  rc=$?
-  set -e
+  # caffeinate -i: don't let idle sleep pause a long sync (closing the lid still sleeps).
+  caffeinate -i aws s3 sync "$SOURCE" "$dest" --delete "${common_args[@]}" --only-show-errors || rc=$?
 fi
 
 secs=$(( $(date +%s) - start ))
@@ -185,12 +238,13 @@ esac
 # anything modified while the run was in progress is picked up next time.
 if [[ "$status" != "failed" ]]; then
   touch -r "$RUN_STAMP" "$CHANGE_STAMP"
-  [[ "$mode" == full ]] && touch -r "$RUN_STAMP" "$FULL_STAMP"
+  if [[ "$mode" == full ]]; then touch -r "$RUN_STAMP" "$FULL_STAMP"; fi
 fi
 printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$status" "$rc" "$duration" "$mode" >"$LAST_RUN_FILE"
 
 # Keep 30 days of logs.
 find "$LOG_DIR" \( -name 'backup-*.log' -o -name 'dryrun-*.txt' \) -mtime +30 -delete 2>/dev/null || true
 
-[[ "$status" == "failed" ]] && exit "$rc"
+finished=1
+if [[ "$status" == "failed" ]]; then exit "$rc"; fi
 exit 0
