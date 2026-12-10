@@ -241,12 +241,11 @@ if [[ "$mode" == full ]]; then
   caffeinate -i aws s3 sync "$SOURCE" "$dest" --delete "${common_args[@]}" --only-show-errors || rc=$?
 
   # Anything still cloud-only now was never downloaded, so S3 has no copy of
-  # its contents. For disaster recovery that's a gap worth shouting about.
+  # its contents. Logged as a warning and marks the run partial (no notification).
   cloud_after=$(list_cloud_only "$CLOUD_ONLY_TXT")
   if (( cloud_after > 0 )); then
     log "WARNING: $cloud_after cloud-only file(s) could not be downloaded and are NOT backed up. Turn off \"Optimize Mac Storage\" (see README → Cloud data). First 5 (full list: $CLOUD_ONLY_TXT):"
     head -5 "$CLOUD_ONLY_TXT" | sed 's/^/    /'
-    notify "slurp-to-s3: cloud files not backed up" "$cloud_after iCloud/cloud-drive files exist only in the cloud. Turn off Optimize Mac Storage."
     if (( rc == 0 )); then rc=2; fi
   fi
 fi

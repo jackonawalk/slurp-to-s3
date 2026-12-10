@@ -124,7 +124,7 @@ A backup can only copy what's actually on your Mac. To save space, cloud service
 
 Make sure you have the disk space first, since everything downloads to your Mac.
 
-If placeholders remain, the backup still does its best. macOS should download each placeholder as the backup reads it. After every full sync, the script counts what's still cloud-only. Those files are **not** in the backup, so it logs a warning, lists them in `~/Library/Application Support/slurp-to-s3/<machine>.cloud-only.txt` and sends a notification. The Photos previews-only case can't be detected that way, so check that setting yourself.
+If placeholders remain, the backup still does its best. macOS should download each placeholder as the backup reads it. After every full sync, the script counts what's still cloud-only. Those files are **not** in the backup, so it logs a warning, lists them in `~/Library/Application Support/slurp-to-s3/<machine>.cloud-only.txt` and marks the run "partial" in `make status`. There is no notification for this. The Photos previews-only case can't be detected that way, so check that setting yourself.
 
 ## Settings
 
