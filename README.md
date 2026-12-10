@@ -101,16 +101,30 @@ The backup user's access key is created by `scripts/setup-credentials.sh` and go
 
 ## What's backed up
 
-Your whole home folder **except** the patterns in [`excludes.txt`](excludes.txt):
+**The rule:** back up everything you created. Skip only what can be re-downloaded or regenerated, plus useless system churn. Your whole home folder is backed up **except** the patterns in [`excludes.txt`](excludes.txt):
 
-- Caches and Trash
-- `node_modules`, virtualenvs and other build output
-- Docker and VM disk images
-- Files already in the cloud (iCloud Drive, Dropbox, Google Drive)
+- Package-manager folders (`node_modules`, virtualenvs, `vendor`, language caches)
+- Caches, logs and Trash
+- Build output (Xcode DerivedData, Rust `target/`, `.next`, …)
+- Docker, VM and container images
+
+That means Downloads, Desktop, Documents, Mail, Messages, Notes and app data **are** backed up. So is data whose only other copy is a single cloud provider, such as **iCloud Drive and your Photos library**. If that provider loses your account or locks you out, you still have the data.
 
 Edit `excludes.txt` and the next run uses it. Check the result first with `make dry-run`.
 
-> **iCloud "Desktop & Documents" users:** those folders are stored inside `Library/Mobile Documents`, which is excluded by default. Remove that line from `excludes.txt` if you want them backed up here as well. Be aware this downloads any cloud-only files to your Mac.
+### Cloud data (iCloud Drive, Photos, Dropbox, Google Drive)
+
+A backup can only copy what's actually on your Mac. To save space, cloud services often keep a file's contents only in the cloud, with a placeholder on the Mac. For a complete backup:
+
+| Service | Setting |
+|---|---|
+| **iCloud Drive** | System Settings → your name → iCloud → Drive. Turn **off** "Optimize Mac Storage". |
+| **Photos** | Photos → Settings → iCloud → choose **"Download Originals to this Mac"**. Otherwise the library on your Mac holds only previews, and the full-size originals exist only in iCloud. |
+| **Dropbox / Google Drive / OneDrive** | Set the folders you care about to "Available offline" or mirror mode, not online-only or streaming. |
+
+Make sure you have the disk space first, since everything downloads to your Mac.
+
+If placeholders remain, the backup still does its best. macOS should download each placeholder as the backup reads it. After every full sync, the script counts what's still cloud-only. Those files are **not** in the backup, so it logs a warning, lists them in `~/Library/Application Support/slurp-to-s3/<machine>.cloud-only.txt` and sends a notification. The Photos previews-only case can't be detected that way, so check that setting yourself.
 
 ## Settings
 

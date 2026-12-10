@@ -155,6 +155,28 @@ if [[ -n "${DRYRUN:-}" ]]; then
   exit 0
 fi
 
+# ---- the same excludes as `find` expressions ----
+# Excludes ending in "/*" are folders: prune them so find never descends.
+# Others are file patterns. find's -path `*` matches across "/", exactly like
+# the AWS CLI's --exclude, so the same patterns mean the same thing.
+prune=(-path "$STATE_DIR"); file_excl=(-false)
+for p in "${patterns[@]}"; do
+  if [[ "$p" == *"/*" ]]; then prune+=(-o -path "$SOURCE/${p%/\*}")
+  else file_excl+=(-o -path "$SOURCE/$p"); fi
+done
+
+# Files that iCloud ("Optimize Mac Storage") or a cloud drive's online-only mode
+# have evicted are placeholders with no data on this Mac (the "dataless" flag).
+# The backup only gets their contents if macOS downloads them when read.
+# Writes the list to $1 and prints the count.
+list_cloud_only() {
+  find "$SOURCE" \( "${prune[@]}" \) -prune -o \
+       -type f -flags +dataless ! \( "${file_excl[@]}" \) -print 2>/dev/null \
+    | sed "s#^$SOURCE/##" >"$1" || true
+  wc -l <"$1" | tr -d ' '
+}
+CLOUD_ONLY_TXT="$STATE_DIR/$BACKUP_NAME.cloud-only.txt"
+
 # ---- pick a mode ----
 mode=quick; why=""
 if [[ -n "${FULL:-}" ]]; then mode=full; why="requested"
@@ -164,15 +186,6 @@ fi
 
 rc=0; files_uploaded=""
 if [[ "$mode" == quick ]]; then
-  # Excludes ending in "/*" are folders: prune them so find never descends.
-  # Others are file patterns. find's -path `*` matches across "/", exactly like
-  # the AWS CLI's --exclude, so the same patterns mean the same thing.
-  prune=(-path "$STATE_DIR"); file_excl=(-false)
-  for p in "${patterns[@]}"; do
-    if [[ "$p" == *"/*" ]]; then prune+=(-o -path "$SOURCE/${p%/\*}")
-    else file_excl+=(-o -path "$SOURCE/$p"); fi
-  done
-
   find "$SOURCE" \( "${prune[@]}" \) -prune -o \
        -type f -newer "$CHANGE_STAMP" ! \( "${file_excl[@]}" \) -print0 \
        >"$CHANGED_LIST" 2>"$FIND_ERRORS" || true
@@ -219,8 +232,23 @@ fi
 
 if [[ "$mode" == full ]]; then
   log "Full sync ($why): $SOURCE -> $dest"
+  cloud_before=$(list_cloud_only "$CLOUD_ONLY_TXT")
+  if (( cloud_before > 0 )); then
+    log "$cloud_before file(s) are cloud-only (not downloaded to this Mac). macOS should download each one as the sync reads it, which uses disk space; any it can't are reported after the sync."
+  fi
+
   # caffeinate -i: don't let idle sleep pause a long sync (closing the lid still sleeps).
   caffeinate -i aws s3 sync "$SOURCE" "$dest" --delete "${common_args[@]}" --only-show-errors || rc=$?
+
+  # Anything still cloud-only now was never downloaded, so S3 has no copy of
+  # its contents. For disaster recovery that's a gap worth shouting about.
+  cloud_after=$(list_cloud_only "$CLOUD_ONLY_TXT")
+  if (( cloud_after > 0 )); then
+    log "WARNING: $cloud_after cloud-only file(s) could not be downloaded and are NOT backed up. Turn off \"Optimize Mac Storage\" (see README → Cloud data). First 5 (full list: $CLOUD_ONLY_TXT):"
+    head -5 "$CLOUD_ONLY_TXT" | sed 's/^/    /'
+    notify "slurp-to-s3: cloud files not backed up" "$cloud_after iCloud/cloud-drive files exist only in the cloud. Turn off Optimize Mac Storage."
+    if (( rc == 0 )); then rc=2; fi
+  fi
 fi
 
 secs=$(( $(date +%s) - start ))

@@ -39,6 +39,12 @@ Messages and Photos unless you allow it. Apple doesn't let this be scripted.
   3. Make sure the toggle next to "bash" is on
 
 Check it worked any time with: make status
+
+$(bold "For a complete backup of iCloud Drive and Photos")
+Cloud data is only backed up if its contents are on this Mac:
+  • iCloud Drive: System Settings → your name → iCloud → Drive → turn OFF "Optimize Mac Storage"
+  • Photos: Photos → Settings → iCloud → "Download Originals to this Mac"
+See README → "Cloud data" for details.
 EOF
 
 if [[ -t 0 ]] && confirm "Open the Full Disk Access settings now?" y; then

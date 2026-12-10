@@ -2,6 +2,12 @@
 # `*` matches anything, including `/`, so "*/node_modules/*" matches at any depth.
 # Lines starting with # are comments. Takes effect on the next backup.
 #
+# Rule of thumb: exclude only what can be re-downloaded or regenerated
+# (package-manager folders, caches, build output, VM/container images) or is
+# useless system churn. Everything you created is backed up, INCLUDING data
+# whose only other copy is a single cloud provider (iCloud Drive, Photos,
+# Dropbox, Google Drive...), so losing that provider isn't losing the data.
+#
 # Note: excluding something later does NOT delete copies already in S3; they
 # simply stop being updated.
 
@@ -19,12 +25,6 @@ Library/Application Support/*/Service Worker/CacheStorage/*
 Library/Application Support/com.apple.wallpaper/aerials/*
 .cache/*
 *.DS_Store
-
-# --- Files already in the cloud (iCloud Drive, Dropbox, Google Drive, OneDrive) ---
-# Backing these up would download every cloud-only file to your Mac first.
-# If you use "Desktop & Documents in iCloud", those folders live here too.
-Library/Mobile Documents/*
-Library/CloudStorage/*
 
 # --- Virtual machines and containers (huge, rebuildable) ---
 Library/Containers/com.docker.docker/*
@@ -68,4 +68,8 @@ go/pkg/mod/*
 .terraform.d/plugin-cache/*
 .terraform-data/*
 .ollama/models/*
-Library/Developer/*
+# Xcode build products and simulators (rebuildable). Keeps Xcode/UserData
+# (your settings, snippets) and Xcode/Archives (built app archives).
+Library/Developer/Xcode/DerivedData/*
+Library/Developer/Xcode/*DeviceSupport/*
+Library/Developer/CoreSimulator/*
