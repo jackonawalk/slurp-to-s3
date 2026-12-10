@@ -6,10 +6,11 @@
   <key>Label</key>
   <string>__LABEL__</string>
 
+  <!-- A tiny launcher that runs scripts/backup.sh. Full Disk Access is granted
+       to this binary only (see launcher/slurp-to-s3-backup.c). -->
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/bash</string>
-    <string>__BACKUP_SCRIPT__</string>
+    <string>__LAUNCHER__</string>
   </array>
 
   <!-- Every N seconds. Runs missed while asleep are coalesced into one on wake. -->

@@ -7,11 +7,11 @@ Back up your Mac's home folder to **your own S3 bucket** every hour. Old version
 - **Can't be wiped by mistake**: the backup job's key can't delete old versions. A bad sync, ransomware or a leaked key can only *add* to the history.
 - **Cheap**: S3 Intelligent-Tiering moves files you don't touch to cheaper storage on its own. A budget alert emails you if costs go over what you set.
 - **Defined as code**: one CloudFormation stack, a few bash scripts and a launchd job. Nothing to click in the AWS console.
-- **Nothing to install**: you only need the AWS CLI. No Terraform, Node or Python.
+- **Almost nothing to install**: the AWS CLI and Apple's Command Line Tools. No Terraform, Node or Python.
 
 ## Quick start
 
-You need macOS, an AWS account and **AWS CLI v2.32 or newer** ([install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)).
+You need macOS, an AWS account and **AWS CLI v2.32 or newer** ([install guide](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)), plus Apple's Command Line Tools (`xcode-select --install`; you already have them if `git` works).
 
 ```bash
 git clone https://github.com/<you>/slurp-to-s3.git
@@ -35,12 +35,12 @@ Then do the **one manual step** below. That's it.
 macOS doesn't let background jobs read Desktop, Documents, Downloads, Mail, Messages or Photos unless you allow it. Apple doesn't allow this to be scripted.
 
 1. **System Settings → Privacy & Security → Full Disk Access**
-2. Click **+**, press **⌘⇧G**, type `/bin/bash`, then click **Open**.
-3. Make sure the **bash** toggle is on.
+2. Click **+**, press **⌘⇧G**, paste `~/Library/Application Support/slurp-to-s3/slurp-to-s3-backup`, then click **Open**.
+3. Make sure the **slurp-to-s3-backup** toggle is on.
 
 Run `make status` afterwards. If access is still missing, it shows a warning.
 
-> Why bash? The scheduled job is a bash script started by launchd, and macOS gives the permission to the program launchd starts.
+> **Why not just give bash access?** macOS gives the permission to the program launchd starts. If that were `/bin/bash`, every bash-based background job on your Mac would get Full Disk Access too. So `make install` compiles a tiny launcher ([`launcher/slurp-to-s3-backup.c`](launcher/slurp-to-s3-backup.c), about 20 lines) whose only job is to run this repo's `scripts/backup.sh`, and only that binary gets the access. If the launcher is ever rebuilt (its source changes or you move the repo), macOS needs the access granted again; `make install` tells you when.
 
 ## Everyday use
 
@@ -176,7 +176,7 @@ Restoring is cheap, but downloading data out of AWS costs about $0.09/GB after t
 - **Excluding a path later doesn't remove what's already in S3.**
 - **The first upload is slow.** About 150 GB takes around 7 hours at 50 Mbit/s. Later runs only upload what changed.
 - **Deletions and moved-in files can take up to `FULL_SYNC_HOURS` to reach S3.** Quick runs only see files whose contents changed. Lower the setting if that matters to you; a full sync takes a few minutes of CPU for a large home folder. Run `make full-backup` to force one right away.
-- **Keep the repo where you installed it.** The scheduled job runs `scripts/backup.sh` from this folder. If you move or rename the folder, run `make install` again.
+- **Keep the repo where you installed it.** The scheduled job runs `scripts/backup.sh` from this folder. If you move or rename the folder, run `make install` again. That rebuilds the launcher, so you'll also need to grant Full Disk Access again.
 - **Closing the lid pauses backups.** Full syncs keep the Mac from *idle* sleeping, but a closed lid still sleeps it. An interrupted sync picks up where it left off on the next run.
 
 ## Troubleshooting

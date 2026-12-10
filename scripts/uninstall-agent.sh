@@ -11,3 +11,4 @@ fi
 rm -f "$AGENT_PLIST"
 ok "Removed $AGENT_PLIST"
 echo "Backups in S3 and the Keychain key are untouched. To remove the key: make forget-credentials"
+echo "You can also remove 'slurp-to-s3-backup' from System Settings → Privacy & Security → Full Disk Access."
