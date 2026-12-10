@@ -23,7 +23,7 @@ The setup script walks you through it:
 
 1. Sign in to AWS. If needed it runs `aws login`, which opens your browser.
 2. Choose settings. The defaults are fine.
-3. Create the bucket, a backup-only IAM user and an optional budget alert.
+3. Ask who should receive AWS cost alerts (usually the account owner), then create the bucket, a backup-only IAM user and the budget alert.
 4. Create the backup key and store it in your macOS Keychain.
 5. Show a preview of what will be backed up.
 6. Schedule hourly backups.

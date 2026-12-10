@@ -7,6 +7,9 @@ source "$(dirname "$0")/lib.sh"
 require_macos
 require_aws_cli
 load_config
+if [[ -n "$BUDGET_EMAIL" && ! "$BUDGET_EMAIL" =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]]; then
+  die "BUDGET_EMAIL '$BUDGET_EMAIL' in config.env doesn't look like an email address."
+fi
 require_admin_login
 
 info "Validating template"
