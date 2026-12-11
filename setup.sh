@@ -18,7 +18,7 @@ ask() {
 cat <<EOF
 $(bold "slurp-to-s3 setup")
 Backs up your home folder to your own S3 bucket every hour, keeping old
-versions of changed and deleted files for up to a year.
+versions of changed files for up to a year.
 EOF
 
 # --- 1. prerequisites ---------------------------------------------------------
@@ -104,7 +104,7 @@ BACKUP_NAME=$backup_name
 RETENTION_DAYS=$retention
 MAX_VERSIONS_PER_FILE=$maxver
 BACKUP_INTERVAL_MINUTES=$interval
-# Full 'aws s3 sync --delete' (catches deletions) this often; quick runs in between.
+# Full sync (catches moved-in files) this often; quick runs in between.
 FULL_SYNC_HOURS=${FULL_SYNC_HOURS:-24}
 SKIP_ON_BATTERY=${SKIP_ON_BATTERY:-false}
 

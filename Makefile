@@ -29,10 +29,10 @@ forget-credentials: ## Remove the backup key from Keychain (does not delete it i
 backup: ## Back up now (quick run, or full sync when one is due)
 	@$(S)/backup.sh
 
-full-backup: ## Full sync now: also catches deletions and moved-in files
+full-backup: ## Full sync now: also catches moved-in files
 	@FULL=1 $(S)/backup.sh
 
-dry-run: ## Preview what a backup would upload/delete
+dry-run: ## Preview what a backup would upload
 	@DRYRUN=1 $(S)/backup.sh
 
 install: ## Schedule automatic backups (launchd)
