@@ -78,10 +78,6 @@ load_config() {
   MAX_VERSIONS_PER_FILE="${MAX_VERSIONS_PER_FILE:-30}"
   BACKUP_INTERVAL_MINUTES="${BACKUP_INTERVAL_MINUTES:-60}"
   SKIP_ON_BATTERY="${SKIP_ON_BATTERY:-false}"
-  UPLOAD_CONCURRENCY="${UPLOAD_CONCURRENCY:-4}"
-  if ! [[ "$UPLOAD_CONCURRENCY" =~ ^[0-9]+$ ]] || (( UPLOAD_CONCURRENCY < 1 || UPLOAD_CONCURRENCY > 64 )); then
-    die "UPLOAD_CONCURRENCY must be a whole number from 1 to 64 (got '$UPLOAD_CONCURRENCY')."
-  fi
   FULL_SYNC_HOURS="${FULL_SYNC_HOURS:-24}"
   if ! [[ "$FULL_SYNC_HOURS" =~ ^[0-9]+$ ]] || (( FULL_SYNC_HOURS < 1 )); then
     die "FULL_SYNC_HOURS must be a whole number of hours, 1 or more (got '$FULL_SYNC_HOURS')."
@@ -127,15 +123,12 @@ have_backup_credentials() { keychain_get access-key-id >/dev/null && keychain_ge
 
 # Export the backup user's key into this process's environment so plain `aws`
 # calls use it. The user's ~/.aws/config is never touched or read: the job gets
-# its own minimal CLI config, which is also where upload concurrency is capped.
-# Peak memory while uploading is roughly UPLOAD_CONCURRENCY x 8 MB chunk
-# buffers plus ~100 MB for the CLI itself.
+# its own minimal CLI config. Upload concurrency is the AWS CLI's default (10).
 use_backup_credentials() {
   have_backup_credentials || die "No backup credentials in Keychain. Run 'make credentials'."
   unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_SESSION_TOKEN
   local cfg="$REPO_DIR/.aws-backup-config"
-  printf '[default]\nregion = %s\ns3 =\n  max_concurrent_requests = %s\n' \
-    "$REGION" "$UPLOAD_CONCURRENCY" >"$cfg"
+  printf '[default]\nregion = %s\n' "$REGION" >"$cfg"
   export AWS_CONFIG_FILE="$cfg" AWS_SHARED_CREDENTIALS_FILE=/dev/null
   AWS_ACCESS_KEY_ID="$(keychain_get access-key-id)"
   AWS_SECRET_ACCESS_KEY="$(keychain_get secret-access-key)"

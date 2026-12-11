@@ -140,7 +140,6 @@ If placeholders remain, the backup still does its best. macOS should download ea
 | `MAX_VERSIONS_PER_FILE` | 30 | Maximum old versions kept per file |
 | `BACKUP_INTERVAL_MINUTES` | 60 | How often to back up |
 | `FULL_SYNC_HOURS` | 24 | How often a full `aws s3 sync --delete` runs. Deletions and moved-in files reach S3 within this time. |
-| `UPLOAD_CONCURRENCY` | 4 | Parallel uploads (the AWS CLI's default is 10). Peak memory is roughly N × 8 MB + ~100 MB. |
 | `SKIP_ON_BATTERY` | false | Skip scheduled runs while on battery |
 | `BUDGET_EMAIL` / `BUDGET_USD` | blank / 10 | Monthly cost alert (blank = off) |
 

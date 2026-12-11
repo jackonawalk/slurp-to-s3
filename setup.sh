@@ -107,8 +107,6 @@ BACKUP_INTERVAL_MINUTES=$interval
 # Full 'aws s3 sync --delete' (catches deletions) this often; quick runs in between.
 FULL_SYNC_HOURS=${FULL_SYNC_HOURS:-24}
 SKIP_ON_BATTERY=${SKIP_ON_BATTERY:-false}
-# Parallel uploads; peak memory is roughly N x 8 MB + ~100 MB.
-UPLOAD_CONCURRENCY=${UPLOAD_CONCURRENCY:-4}
 
 BUDGET_EMAIL=$email
 BUDGET_USD=$budget

@@ -131,7 +131,7 @@ if [[ -d "$REPO_DIR/.git" ]] && xcode-select -p >/dev/null 2>&1; then
   version="$(git -C "$REPO_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
 fi
 log "Run started: slurp-to-s3 $version | $(aws --version 2>&1 | cut -d' ' -f1) | by $launched_by (pid $$) |" \
-    "$SOURCE -> $dest | concurrency $UPLOAD_CONCURRENCY | full sync every ${FULL_SYNC_HOURS}h | ${#patterns[@]} excludes"
+    "$SOURCE -> $dest | full sync every ${FULL_SYNC_HOURS}h | ${#patterns[@]} excludes"
 
 touch "$RUN_STAMP"
 start=$(date +%s)
