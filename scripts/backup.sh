@@ -164,8 +164,11 @@ fi
 
 # Full Disk Access check: without it macOS silently hides Desktop/Documents/etc.
 # from background jobs and they would never be backed up.
+# Skipped for test runs (SLURP_SOURCE set): they aren't backing up $HOME, and
+# they're started from a terminal that rightly lacks Full Disk Access.
 fda_missing=""
 for d in Desktop Documents Downloads; do
+  if [[ -n "${SLURP_SOURCE:-}" ]]; then break; fi
   if [[ -d "$HOME/$d" ]] && ! ls "$HOME/$d" >/dev/null 2>&1; then fda_missing="$fda_missing ~/$d"; fi
 done
 if [[ -n "$fda_missing" ]]; then
