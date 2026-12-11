@@ -107,6 +107,7 @@ The backup user's access key is created by `scripts/setup-credentials.sh` and go
 - Caches, logs and Trash
 - Build output (Xcode DerivedData, Rust `target/`, `.next`, …)
 - Docker, VM and container images
+- Hidden folders at any depth (`~/.cache`, `~/.npm`, `~/.cursor`, a project's `.venv`, …). This includes **`.git` inside each project**, so commits you haven't pushed are not backed up, and `~/.ssh`, `~/.aws` and `~/.config`. Remove the two hidden-folder lines in `excludes.txt` to back those up. Hidden files (`.zshrc`, `.gitconfig`, `.env`) are still backed up.
 
 That means Downloads, Desktop, Documents, Mail, Messages, Notes and app data **are** backed up. So is data whose only other copy is a single cloud provider, such as **iCloud Drive and your Photos library**. If that provider loses your account or locks you out, you still have the data.
 

@@ -11,8 +11,20 @@
 # Note: excluding something later does NOT delete copies already in S3; they
 # simply stop being updated.
 
-# --- Trash and caches (regenerated automatically) ---
-.Trash/*
+# --- Hidden folders, at any depth ---
+# Every FOLDER whose name starts with "." is skipped, wherever it is: ~/.cache,
+# ~/.npm, ~/.cursor, ~/.local, ~/.Trash, and inside projects .venv, .next,
+# .terraform ... These are tool installs, caches and agent working data, in
+# tens of thousands of small files that change constantly.
+# Be aware this also skips:
+#   - .git inside every project (commits you haven't pushed are NOT backed up)
+#   - ~/.ssh, ~/.aws, ~/.config and agent history such as ~/.claude
+# Delete both lines and list folders one by one if you want those backed up.
+# Hidden FILES are still backed up at any depth (.zshrc, .gitconfig, .env).
+.*/*
+*/.*/*
+
+# --- Caches (regenerated automatically) ---
 Library/Caches/*
 Library/Logs/*
 Library/Saved Application State/*
@@ -23,7 +35,6 @@ Library/Application Support/*/GPUCache/*
 Library/Application Support/*/CachedData/*
 Library/Application Support/*/Service Worker/CacheStorage/*
 Library/Application Support/com.apple.wallpaper/aerials/*
-.cache/*
 *.DS_Store
 
 # --- Virtual machines and containers (huge, rebuildable) ---
@@ -31,43 +42,19 @@ Library/Containers/com.docker.docker/*
 Library/Group Containers/group.com.docker/*
 Library/Application Support/Claude/vm_bundles/*
 Library/Application Support/Claude/claude-code-vm/*
-.docker/*/*.raw
-.orbstack/*
-.colima/*
-.lima/*
 *.vmdk
 *.qcow2
 *.vdi
 
 # --- Developer dependencies and build output (reinstallable) ---
 */node_modules/*
-*/.venv/*
 */venv/*
 */__pycache__/*
-*/.pytest_cache/*
-*/.mypy_cache/*
-*/.ruff_cache/*
-*/.next/*
-*/.nuxt/*
-*/.turbo/*
-*/.parcel-cache/*
-*/.terraform/*
 */vendor/*
 */target/debug/*
 */target/release/*
-.npm/*
-.pnpm-store/*
 Library/pnpm/*
-.yarn/berry/cache/*
-.bun/install/cache/*
-.gradle/caches/*
-.m2/repository/*
-.cargo/registry/*
-.rustup/*
 go/pkg/mod/*
-.terraform.d/plugin-cache/*
-.terraform-data/*
-.ollama/models/*
 # Xcode build products and simulators (rebuildable). Keeps Xcode/UserData
 # (your settings, snippets) and Xcode/Archives (built app archives).
 Library/Developer/Xcode/DerivedData/*

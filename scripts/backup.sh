@@ -156,7 +156,8 @@ if [[ -n "${DRYRUN:-}" ]]; then
 fi
 
 # ---- the same excludes as `find` expressions ----
-# Excludes ending in "/*" are folders: prune them so find never descends.
+# Excludes ending in "/*" are folders: prune them so find never descends
+# (folders only, so ".*/*" skips ~/.cursor but still backs up ~/.zshrc and .env).
 # Others are file patterns. find's -path `*` matches across "/", exactly like
 # the AWS CLI's --exclude, so the same patterns mean the same thing.
 prune=(-path "$STATE_DIR"); file_excl=(-false)
@@ -170,7 +171,7 @@ done
 # The backup only gets their contents if macOS downloads them when read.
 # Writes the list to $1 and prints the count.
 list_cloud_only() {
-  find "$SOURCE" \( "${prune[@]}" \) -prune -o \
+  find "$SOURCE" -type d \( "${prune[@]}" \) -prune -o \
        -type f -flags +dataless ! \( "${file_excl[@]}" \) -print 2>/dev/null \
     | sed "s#^$SOURCE/##" >"$1" || true
   wc -l <"$1" | tr -d ' '
@@ -186,7 +187,7 @@ fi
 
 rc=0; files_uploaded=""
 if [[ "$mode" == quick ]]; then
-  find "$SOURCE" \( "${prune[@]}" \) -prune -o \
+  find "$SOURCE" -type d \( "${prune[@]}" \) -prune -o \
        -type f -newer "$CHANGE_STAMP" ! \( "${file_excl[@]}" \) -print0 \
        >"$CHANGED_LIST" 2>"$FIND_ERRORS" || true
   changed=$(tr -cd '\0' <"$CHANGED_LIST" | wc -c | tr -d ' ')
