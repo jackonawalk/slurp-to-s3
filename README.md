@@ -55,7 +55,17 @@ Run `make status` afterwards. If access is still missing, it shows a warning.
 | `make restore path=Documents/taxes` | Restores the latest copy of a file or folder |
 | `make restore path=Documents/taxes at="2026-11-30 14:00"` | Restores a file or folder as it was at that time, including files deleted since |
 | `make versions path=Documents/notes.txt` | Lists every saved version of a file |
+| `make menubar` | Rebuilds and restarts the menu bar item |
 | `make help` | Lists all commands |
+
+### Menu bar
+
+`make install` also adds a small icon to the menu bar: a checkmark when backups are up to date, an arrow while one runs, a warning triangle after a failure. Its menu shows:
+
+- **While a backup runs:** the phase (finding files, preparing, uploading), data uploaded with speed and a progress bar, files uploaded and files to go. The percentage appears once the AWS CLI knows the total.
+- **Otherwise:** when the last backup ran and how it went, how many files the last full sync checked, any cloud-only files it couldn't back up, and the last few runs.
+
+It only reads `~/Library/Application Support/slurp-to-s3/status.json`, which each backup writes, and needs no special access. Choose **Quit** to hide it until your next login, or run `make menubar` to start it again.
 
 Restores **never overwrite your files**. They go to `~/Restore/<timestamp>/` unless you pass `to=/some/folder`. Paths are relative to your home folder.
 

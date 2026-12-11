@@ -12,12 +12,18 @@ CONFIG_FILE="${SLURP_CONFIG:-$REPO_DIR/config.env}"
 STATE_FILE="$REPO_DIR/.stack-outputs.env"
 TEMPLATE_FILE="$REPO_DIR/infra/template.yaml"
 EXCLUDES_FILE="$REPO_DIR/excludes.txt"
-LOG_DIR="$HOME/Library/Logs/slurp-to-s3"
-STATE_DIR="$HOME/Library/Application Support/slurp-to-s3"
+# SLURP_LOG_DIR / SLURP_STATE_DIR are for testing only.
+LOG_DIR="${SLURP_LOG_DIR:-$HOME/Library/Logs/slurp-to-s3}"
+STATE_DIR="${SLURP_STATE_DIR:-$HOME/Library/Application Support/slurp-to-s3}"
+STATUS_FILE="$STATE_DIR/status.json"     # written by backup.sh, read by the menu bar app
 LAUNCHER_SRC="$REPO_DIR/launcher/slurp-to-s3-backup.c"
 LAUNCHER_BIN="$STATE_DIR/slurp-to-s3-backup"
 AGENT_LABEL="com.slurp-to-s3.backup"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+MENU_SRC="$REPO_DIR/menubar/SlurpMenu.swift"
+MENU_BIN="$STATE_DIR/slurp-to-s3-menu"
+MENU_LABEL="com.slurp-to-s3.menu"
+MENU_PLIST="$HOME/Library/LaunchAgents/$MENU_LABEL.plist"
 MIN_AWS_CLI="2.32.0"
 
 # ---------- output ----------

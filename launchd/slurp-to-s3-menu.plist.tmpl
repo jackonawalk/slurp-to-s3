@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by scripts/install-menubar.sh. Edit the template, not the installed copy. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>__LABEL__</string>
+
+  <!-- The menu bar item. It only reads status.json; it has no special access. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>__MENU__</string>
+  </array>
+
+  <!-- Start at login. Restart if it crashes, but not after you choose Quit. -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ProcessType</key>
+  <string>Interactive</string>
+
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/menu.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/menu.log</string>
+</dict>
+</plist>

@@ -45,6 +45,7 @@ launchctl bootout "gui/$(id -u)/$AGENT_LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
 ok "Installed launchd agent $(bold "$AGENT_LABEL"): runs every $BACKUP_INTERVAL_MINUTES min"
 ok "Logs: $LOG_DIR"
+"$REPO_DIR/scripts/install-menubar.sh"
 
 cat <<EOF
 

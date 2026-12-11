@@ -9,7 +9,7 @@ S := ./scripts
 restore_args = $(if $(at),--at "$(at)") $(if $(to),--to "$(to)") $(if $(machine),--machine "$(machine)")
 
 .PHONY: help setup deploy credentials forget-credentials backup full-backup dry-run install uninstall \
-        status logs restore versions ls lint
+        status logs restore versions ls lint menubar
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-z-]+:.*## /{printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -57,6 +57,9 @@ versions: ## List saved versions: make versions path=Documents/x.txt
 
 ls: ## Browse the backup: make ls [path=Documents]
 	@$(S)/restore.sh $(restore_args) --ls "$(path)"
+
+menubar: ## Build and (re)start the menu bar item only
+	@$(S)/install-menubar.sh
 
 lint: ## Lint the template and scripts (needs cfn-lint + shellcheck, or uvx)
 	@if command -v cfn-lint >/dev/null; then cfn-lint infra/template.yaml; \
