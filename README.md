@@ -70,7 +70,7 @@ Run `make status` afterwards. If access is still missing, it shows a warning.
 | `Slurp: interrupted` | pause | The last backup was stopped or the Mac shut down mid-run; the next one resumes it |
 | `Slurp: error` | warning | The last backup failed; see the log |
 
-Below it are two files: the one uploading right now and the last one finished (or the last two finished when nothing is uploading). Each shows just the file name: hover for the full path, click to show it in Finder. Then come the time of the last backup and Show Log. To find the file in progress, the menu bar item asks macOS which file the backup's `aws` process has open; the AWS CLI only reports a file once it's done.
+Below it are two files: the one uploading right now and the last one finished (or the last two finished when nothing is uploading). Each shows just the file name: hover for the full path, click to show it in Finder. Then come the time of the last backup, **Back Up Now** (or **Cancel Backup** while one is running) and Show Log. Back Up Now starts the scheduled job right away, through launchd, so it runs with the same Full Disk Access as the hourly run. Cancel stops it the way a shutdown would: the run is marked interrupted, and the next one picks up where it left off. To find the file in progress, the menu bar item asks macOS which file the backup's `aws` process has open; the AWS CLI only reports a file once it's done.
 
 It only reads `~/Library/Application Support/slurp-to-s3/status.json`, which each backup writes, and needs no special access. Choose **Quit** to hide it until your next login, or run `make menubar` to start it again.
 
@@ -123,18 +123,20 @@ The backup user's access key is created by `scripts/setup-credentials.sh` and go
 
 ## What's backed up
 
-**The rule:** back up everything you created. Skip only what can be re-downloaded or regenerated, plus useless system churn. Your whole home folder is backed up **except** the patterns in [`excludes.txt`](excludes.txt):
+**The rule:** back up everything you created. Skip only what can be re-downloaded or regenerated, plus useless system churn. Your whole home folder is backed up **except** the patterns in [`excludes/`](excludes/), one file per kind of exclusion:
 
 - Package-manager folders (`node_modules`, virtualenvs, `vendor`, language caches)
-- Installed software: `~/Applications`, `pip --user` packages, conda, the Android SDK, JetBrains plugins, and the runtimes and tools apps download for themselves (Laravel Herd's PHP and Node, Zed's language servers, Claude Code's binaries). Homebrew installs to `/opt/homebrew`, outside your home folder, so it's never included.
-- Caches, logs and Trash
+- Installed software: `~/Applications`, `pip --user` packages, conda, the Android SDK, JetBrains plugins, and the runtimes and tools apps download for themselves (Laravel Herd's PHP and Node, Zed's language servers, Claude Code's binaries), and installers (`.dmg`, `.xip`, `.pkg`). Homebrew installs to `/opt/homebrew`, outside your home folder, so it's never included.
+- Caches, logs and Trash, including Messages previews, browser network caches, Music artwork and macOS background-service data
+- What Photos rebuilds from your originals: its search index, thumbnails and previews, and "Shared with You" copies of photos from Messages. Your originals, edits and library database are kept.
+- Apps whose data is a copy of what's on their servers (Slack)
 - Build output (Xcode DerivedData, Rust `target/`, `.next`, …)
 - Docker, VM and container images
-- Hidden folders at any depth (`~/.cache`, `~/.npm`, `~/.cursor`, a project's `.venv`, …). This includes **`.git` inside each project**, so commits you haven't pushed are not backed up, and `~/.ssh`, `~/.aws` and `~/.config`. Remove the two hidden-folder lines in `excludes.txt` to back those up. Hidden files (`.zshrc`, `.gitconfig`, `.env`) are still backed up.
+- Hidden folders at any depth (`~/.cache`, `~/.npm`, `~/.cursor`, a project's `.venv`, …). This includes **`.git` inside each project**, so commits you haven't pushed are not backed up, and `~/.ssh`, `~/.aws` and `~/.config`. Delete `excludes/hidden-folders.txt` to back those up. Hidden files (`.zshrc`, `.gitconfig`, `.env`) are still backed up.
 
 That means Downloads, Desktop, Documents, Mail, Messages, Notes and app data **are** backed up. So is data whose only other copy is a single cloud provider, such as **iCloud Drive and your Photos library**. If that provider loses your account or locks you out, you still have the data.
 
-Edit `excludes.txt` and the next run uses it. Check the result first with `make dry-run`.
+Edit a file in `excludes/`, or add a new `.txt` file there, and the next run uses it. Check the result first with `make dry-run`. The format is described in [`excludes/README.md`](excludes/README.md).
 
 ### Cloud data (iCloud Drive, Photos, Dropbox, Google Drive)
 
@@ -148,7 +150,7 @@ A backup can only copy what's actually on your Mac. To save space, cloud service
 
 Make sure you have the disk space first, since everything downloads to your Mac.
 
-If placeholders remain, the backup still does its best. A placeholder can't be cloned, so the backup uploads it through a link to the original instead, and macOS may download it as it's read. Before a full sync, the script counts the cloud-only files on the Mac and lists them in `~/Library/Application Support/slurp-to-s3/<machine>.cloud-only.txt`. After every run that touched any, it logs how they fared: how each was staged, whether it uploaded, and whether it's still cloud-only. The per-file details go to `<machine>.cloud-only-report.txt` in the same folder. A cloud-only file that didn't upload marks the run "partial" in `make status`. There is no notification for this. The Photos previews-only case can't be detected that way, so check that setting yourself.
+If placeholders remain, they're skipped. macOS doesn't let a background job download them, so the backup can't read them. Skipping them is normal: the run still counts as complete, and the log has one line saying how many were skipped. The Photos previews-only case can't be detected at all, so check that setting yourself.
 
 ## Settings
 

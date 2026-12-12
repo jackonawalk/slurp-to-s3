@@ -1,0 +1,32 @@
+# Installed software and package managers (reinstallable)
+# Homebrew itself lives in /opt/homebrew (or /usr/local), outside the home
+# folder, so it's never backed up. Tools installed into hidden folders
+# (~/.cargo, ~/.rustup, ~/.nvm, ~/.bun, ~/.local, editor extensions) are
+# already skipped above. These are the ones in visible folders.
+Applications/*
+Library/Python/*
+Library/pnpm/*
+go/pkg/mod/*
+miniconda3/*
+anaconda3/*
+miniforge3/*
+Library/Android/sdk/*
+Library/Application Support/JetBrains/*/plugins/*
+# Laravel Herd: its PHP, Node and tool installs. Keeps config/services (your
+# local databases) and site settings.
+Library/Application Support/Herd/bin/*
+Library/Application Support/Herd/devtools/*
+Library/Application Support/Herd/herd-ai-widget/*
+Library/Application Support/Herd/config/nvm/*
+# Downloaded copies of Claude Code; Zed's language servers, Node and extensions.
+Library/Application Support/Claude/claude-code/*
+Library/Application Support/Zed/node/*
+Library/Application Support/Zed/languages/*
+Library/Application Support/Zed/extensions/*
+Library/Application Support/Zed/external_agents/*
+Library/Application Support/Zed/debug_adapters/*
+Library/Application Support/Zed/prettier/*
+# Installers: disk images and packages you can download again.
+*.dmg
+*.xip
+*.pkg

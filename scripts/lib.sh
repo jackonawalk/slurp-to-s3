@@ -11,7 +11,7 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG_FILE="${SLURP_CONFIG:-$REPO_DIR/config.env}"
 STATE_FILE="$REPO_DIR/.stack-outputs.env"
 TEMPLATE_FILE="$REPO_DIR/infra/template.yaml"
-EXCLUDES_FILE="$REPO_DIR/excludes.txt"
+EXCLUDES_DIR="$REPO_DIR/excludes"   # every *.txt in it, one file per kind of exclusion
 # SLURP_LOG_DIR / SLURP_STATE_DIR are for testing only.
 LOG_DIR="${SLURP_LOG_DIR:-$HOME/Library/Logs/slurp-to-s3}"
 STATE_DIR="${SLURP_STATE_DIR:-$HOME/Library/Application Support/slurp-to-s3}"

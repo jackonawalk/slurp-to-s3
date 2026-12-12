@@ -1,0 +1,12 @@
+# Hidden folders, at any depth
+# Every FOLDER whose name starts with "." is skipped, wherever it is: ~/.cache,
+# ~/.npm, ~/.cursor, ~/.local, ~/.Trash, and inside projects .venv, .next,
+# .terraform ... These are tool installs, caches and agent working data, in
+# tens of thousands of small files that change constantly.
+# Be aware this also skips:
+#   - .git inside every project (commits you haven't pushed are NOT backed up)
+#   - ~/.ssh, ~/.aws, ~/.config and agent history such as ~/.claude
+# Delete both lines and list folders one by one if you want those backed up.
+# Hidden FILES are still backed up at any depth (.zshrc, .gitconfig, .env).
+.*/*
+*/.*/*

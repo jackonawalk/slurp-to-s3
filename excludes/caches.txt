@@ -1,0 +1,24 @@
+# Caches (regenerated automatically)
+Library/Caches/*
+Library/Logs/*
+Library/Saved Application State/*
+# Spotlight's search index: tens of GB, rebuilt by macOS, rewritten constantly.
+Library/Metadata/CoreSpotlight/*
+Library/Containers/*/Data/Library/Caches/*
+Library/Application Support/*/Cache/*
+Library/Application Support/*/Code Cache/*
+Library/Application Support/*/GPUCache/*
+Library/Application Support/*/CachedData/*
+Library/Application Support/*/Service Worker/CacheStorage/*
+Library/Application Support/com.apple.wallpaper/aerials/*
+*.DS_Store
+# Messages' link and attachment previews.
+Library/Messages/Caches/*
+# Browser network caches (Orion, other WebKit browsers).
+*/NetworkCache/*
+# Album artwork downloaded by Music.
+Library/Containers/com.apple.AMPArtworkAgent/*
+# App logs (Cursor and other Electron apps write thousands).
+Library/Application Support/*/logs/*
+# Data private to macOS background services (compiled ML models and the like).
+Library/Daemon Containers/*

@@ -1,6 +1,8 @@
 // Menu bar item for slurp-to-s3. It READS the small status file that
 // scripts/backup.sh writes, and asks macOS which file the running upload has
-// open; it never touches the backup, AWS or your files.
+// open. Its only actions: start the backup agent now (launchctl kickstart) or
+// stop a running backup (SIGTERM, which the script handles as "interrupted").
+// It never touches AWS or your files.
 //
 //   slurp-to-s3-menu [path/to/status.json]
 //
@@ -12,6 +14,7 @@ let statusPath = CommandLine.arguments.count > 1
   ? CommandLine.arguments[1]
   : home + "/Library/Application Support/slurp-to-s3/status.json"
 let logDir = home + "/Library/Logs/slurp-to-s3"
+let backupAgent = "gui/\(getuid())/com.slurp-to-s3.backup"
 
 func size(_ bytes: Double) -> String {
   let f = ByteCountFormatter()
@@ -97,6 +100,8 @@ final class App: NSObject, NSApplicationDelegate {
   let menu = NSMenu()
   var shown = Data()
   var shownAt = Date.distantPast
+  var runningPid: pid_t = 0      // the backup script, while one is running
+  var cancelling: pid_t = 0      // set from "Cancel Backup" until that run exits
 
   func applicationDidFinishLaunching(_ note: Notification) {
     menu.autoenablesItems = false
@@ -153,6 +158,8 @@ final class App: NSObject, NSApplicationDelegate {
       if pid <= 0 || kill(pid, 0) != 0 { running = false; interrupted = true }
     }
     if lastStatus == "interrupted" { interrupted = true }
+    runningPid = running ? pid_t(num(s["pid"])) : 0
+    if cancelling != 0 && cancelling != runningPid { cancelling = 0 }
     let failed = !interrupted && lastStatus == "failed"
     let resuming = s["resuming"] as? Bool ?? false
 
@@ -211,6 +218,9 @@ final class App: NSObject, NSApplicationDelegate {
     }
 
     menu.addItem(.separator())
+    if cancelling != 0 { info("Cancelling…") }
+    else if running { action("Cancel Backup", #selector(cancelBackup)) }
+    else { action("Back Up Now", #selector(backupNow), key: "b") }
     action("Show Log", #selector(showLog), key: "l")
     action("Quit", #selector(quit), key: "q")
   }
@@ -233,6 +243,29 @@ final class App: NSObject, NSApplicationDelegate {
     let row = NSMenuItem()
     row.view = view
     return row
+  }
+
+  // Start the scheduled job now, through launchd, so it runs exactly as the
+  // hourly run does (via the launcher that has Full Disk Access).
+  @objc func backupNow() {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    p.arguments = ["kickstart", backupAgent]
+    try? p.run()
+    shownAt = .distantPast   // redraw on the next tick
+  }
+
+  // Stop the running backup: SIGTERM to its whole process group (launcher,
+  // script, aws), the same as a shutdown. The script records "interrupted",
+  // and the next run picks up where this one left off.
+  @objc func cancelBackup() {
+    let pid = runningPid
+    guard pid > 0 else { return }
+    let group = getpgid(pid)
+    if group > 1 && group != getpgrp() { kill(-group, SIGTERM) } else { kill(pid, SIGTERM) }
+    cancelling = pid
+    shownAt = .distantPast
+    refresh()
   }
 
   @objc func showLog() {

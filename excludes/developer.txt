@@ -1,0 +1,12 @@
+# Developer dependencies and build output (reinstallable)
+*/node_modules/*
+*/venv/*
+*/__pycache__/*
+*/vendor/*
+*/target/debug/*
+*/target/release/*
+# Xcode build products and simulators (rebuildable). Keeps Xcode/UserData
+# (your settings, snippets) and Xcode/Archives (built app archives).
+Library/Developer/Xcode/DerivedData/*
+Library/Developer/Xcode/*DeviceSupport/*
+Library/Developer/CoreSimulator/*

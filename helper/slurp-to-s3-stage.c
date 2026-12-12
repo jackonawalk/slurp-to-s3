@@ -5,7 +5,6 @@
 //   slurp-to-s3-stage link  <source> <staging> [start count]  symlink each file
 //   slurp-to-s3-stage clone <source> <staging> [start count]  APFS-clone each file
 //   slurp-to-s3-stage size  <source> -         [start count]  add up file sizes
-//   slurp-to-s3-stage check <source> -         [start count]  which are cloud-only
 //
 // Paths are laid out under <staging> relative to <source>. [start count] picks
 // entries start .. start+count-1 of the list (count 0 = to the end), so the
@@ -16,7 +15,6 @@
 // stderr, one line per event (tab-separated, paths relative to <source>):
 //   FAIL   <path>  <reason>         couldn't stage this file
 //   CLOUD  <path>  <outcome>        a cloud-only (dataless) file was staged
-//   DATALESS <path>                 `check`: this file is cloud-only right now
 //
 // Cloud-only files are placeholders iCloud or another file provider has
 // emptied; their data downloads when something reads them. In clone mode such
@@ -56,13 +54,13 @@ static int make_parent(char *path) {
 
 int main(int argc, char **argv) {
   if (argc != 4 && argc != 6) {
-    fprintf(stderr, "usage: %s link|clone|size|check <source> <staging|-> [start count]\n", argv[0]);
+    fprintf(stderr, "usage: %s link|clone|size <source> <staging|-> [start count]\n", argv[0]);
     return 2;
   }
   const char *mode = argv[1], *root = argv[2], *staging = argv[3];
   int link_mode = !strcmp(mode, "link"), clone_mode = !strcmp(mode, "clone");
-  int size_mode = !strcmp(mode, "size"), check_mode = !strcmp(mode, "check");
-  if (!link_mode && !clone_mode && !size_mode && !check_mode) { fprintf(stderr, "unknown mode: %s\n", mode); return 2; }
+  int size_mode = !strcmp(mode, "size");
+  if (!link_mode && !clone_mode && !size_mode) { fprintf(stderr, "unknown mode: %s\n", mode); return 2; }
   long start = argc == 6 ? atol(argv[4]) : 0, count = argc == 6 ? atol(argv[5]) : 0;
   size_t rootlen = strlen(root);
 
@@ -90,7 +88,6 @@ int main(int argc, char **argv) {
     int dataless = (st.st_flags & SF_DATALESS) != 0;
 
     if (size_mode) { bytes += st.st_size; done++; continue; }
-    if (check_mode) { if (dataless) { fprintf(stderr, "DATALESS\t%s\n", rel); done++; } continue; }
 
     if (snprintf(dst, sizeof dst, "%s/%s", staging, rel) >= (int)sizeof dst) {
       fprintf(stderr, "FAIL\t%s\tpath too long\n", rel); failed++; continue;

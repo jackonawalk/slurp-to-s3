@@ -1,0 +1,3 @@
+# Apps whose data is a local copy of what's on their servers
+# Everything here comes back when you sign in again.
+Library/Containers/com.tinyspeck.slackmacgap/*

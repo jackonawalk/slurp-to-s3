@@ -1,0 +1,9 @@
+# Photos: what the app rebuilds from your originals
+# Keeps the originals, your edits and the library database.
+# Search index: tens of thousands of files, rewritten constantly.
+Pictures/*.photoslibrary/database/search/*
+# Thumbnails and previews, regenerated from the originals.
+Pictures/*.photoslibrary/resources/derivatives/*
+# "Shared with You": copies of photos sent to you in Messages, which are
+# already backed up as Messages attachments.
+Library/Photos/Libraries/Syndication.photoslibrary/*

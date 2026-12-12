@@ -133,7 +133,7 @@ fi
 
 if confirm "  Preview what would be backed up (dry run; may take a few minutes)?" y; then
   DRYRUN=1 "$REPO_DIR/scripts/backup.sh" || warn "Dry run reported problems (see above)."
-  echo "  Adjust excludes.txt if something above shouldn't be backed up."
+  echo "  Adjust the lists in excludes/ if something above shouldn't be backed up."
 fi
 
 # --- 6. schedule --------------------------------------------------------------

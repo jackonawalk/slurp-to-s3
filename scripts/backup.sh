@@ -63,9 +63,8 @@ UPLOAD_COUNT="$STATE_DIR/upload-count"                  # files uploaded by the 
 RECENT_FILES="$STATE_DIR/$BACKUP_NAME.recent-files.json" # the last two uploads, newest first (JSON list)
 UPLOAD_LIST="$STATE_DIR/upload.list"                    # full sync: files the bucket lacks (NUL-separated)
 COMPARE_OUT="$STATE_DIR/compare.txt"                    # full sync: output of the bucket comparison
-STAGE_EVENTS="$STATE_DIR/$BACKUP_NAME.stage-events.txt" # per-file staging failures and cloud-only outcomes
+STAGE_EVENTS="$STATE_DIR/$BACKUP_NAME.stage-events.txt" # per-file staging failures, and cloud-only files
 UPLOADED_TXT="$STATE_DIR/$BACKUP_NAME.uploaded.txt"     # every file uploaded by the latest run
-CLOUD_REPORT="$STATE_DIR/$BACKUP_NAME.cloud-only-report.txt"  # how each cloud-only file fared, latest run
 BATCH_FILES=2000                            # files cloned and uploaded at a time
 
 clear_staging() {
@@ -218,12 +217,16 @@ use_backup_credentials
 [[ "${SLURP_DEBUG:-0}" != 0 ]] && set -x
 
 # ---- excludes: `find` skips these; the AWS CLI only ever sees what find lists ----
+# Every *.txt in excludes/, one file per kind of exclusion.
 patterns=()
-while IFS= read -r line || [[ -n "$line" ]]; do
-  line="${line%%#*}"                                   # strip comments
-  line="$(printf '%s' "$line" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
-  if [[ -n "$line" ]]; then patterns+=("$line"); fi
-done <"$EXCLUDES_FILE"
+for f in "$EXCLUDES_DIR"/*.txt; do
+  [[ -f "$f" ]] || continue
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%%#*}"                                   # strip comments
+    line="$(printf '%s' "$line" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+    if [[ -n "$line" ]]; then patterns+=("$line"); fi
+  done <"$f"
+done
 
 dest="$(remote_root "$BACKUP_NAME")"
 upload_args=(--storage-class INTELLIGENT_TIERING)
@@ -317,13 +320,12 @@ upload_files() {
   return "$worst"
 }
 
-# Log what happened to files during staging: the ones that couldn't be read,
-# and how every cloud-only file fared (cloned or linked, uploaded or not,
-# still cloud-only afterwards). Details per file go to $CLOUD_REPORT.
-# Sets $cloud_missed: cloud-only files that didn't make it into S3.
+# Log the files that couldn't be read (they make the run partial), and a
+# one-line count of cloud-only files. Those aren't on this Mac, so they're
+# uploaded only if macOS lets the backup read them; skipping them is normal
+# and doesn't make the run partial.
 report_staging() {
-  local fails clouds still="$STATE_DIR/cloud-check.txt"
-  cloud_missed=0
+  local fails clouds up
   fails=$(grep -c '^FAIL' "$STAGE_EVENTS" || true)
   if (( fails > 0 )); then
     log "$fails file(s) couldn't be read; the next full sync will retry them. First 10 (full list: $STAGE_EVENTS):"
@@ -332,40 +334,13 @@ report_staging() {
     awk -F'\t' '$1 == "FAIL" && n++ < 10 { print "    " $2 " (" $3 ")" }' "$STAGE_EVENTS"
   fi
   clouds=$(grep -c '^CLOUD' "$STAGE_EVENTS" || true)
-  if (( clouds == 0 )); then return 0; fi
-  # Which of them are still cloud-only now that the upload is done?
-  grep '^CLOUD' "$STAGE_EVENTS" | cut -f2 | awk -v src="$SOURCE/" '{ printf "%s%s%c", src, $0, 0 }' >"$STATE_DIR/cloud.list"
-  "$STAGE_BIN" check "$SOURCE" - <"$STATE_DIR/cloud.list" 2>"$still" >/dev/null || true
-  awk -F'\t' -v up="$UPLOADED_TXT" -v still="$still" -v report="$CLOUD_REPORT" '
-    FILENAME == up    { uploaded[$0] = 1; next }
-    FILENAME == still { if ($1 == "DATALESS") dl[$2] = 1; next }
-    $1 == "CLOUD" {
-      n++; how[$3]++; u = ($2 in uploaded); c = ($2 in dl); nu += u; nc += c
-      printf "%s\tstaging: %s\tuploaded: %s\tstill cloud-only: %s\n", $2, $3, (u ? "yes" : "no"), (c ? "yes" : "no") > report
-    }
-    END {
-      printf "%d %d %d\n", n, nu, nc
-      for (h in how) printf "%d\t%s\n", how[h], h
-    }' "$UPLOADED_TXT" "$still" "$STAGE_EVENTS" >"$STATE_DIR/cloud-summary.txt"
-  local n nu nc
-  read -r n nu nc <"$STATE_DIR/cloud-summary.txt"
-  cloud_missed=$((n - nu))
-  log "Cloud-only files in this run: $n. Uploaded: $nu. Not uploaded: $cloud_missed. Still cloud-only now: $nc. How they were staged:"
-  tail -n +2 "$STATE_DIR/cloud-summary.txt" | sort -rn | awk -F'\t' '{ printf "    %6d  %s\n", $1, $2 }'
-  log "    Per-file details: $CLOUD_REPORT"
+  if (( clouds > 0 )); then
+    up=$(awk -F'\t' 'FILENAME == ARGV[1] { u[$0] = 1; next } $1 == "CLOUD" && ($2 in u) { n++ } END { print n + 0 }' \
+      "$UPLOADED_TXT" "$STAGE_EVENTS")
+    log "$clouds cloud-only file(s) (not downloaded on this Mac): $up uploaded, $((clouds - up)) skipped. List: $STAGE_EVENTS"
+  fi
 }
 
-# Files that iCloud ("Optimize Mac Storage") or a cloud drive's online-only mode
-# have evicted are placeholders with no data on this Mac (the "dataless" flag).
-# The backup only gets their contents if macOS downloads them when read.
-# Writes the list to $1 and prints the count.
-list_cloud_only() {
-  find "$SOURCE" -type d \( "${prune[@]}" \) -prune -o \
-       -type f -flags +dataless ! \( "${file_excl[@]}" \) -print 2>/dev/null \
-    | sed "s#^$SOURCE/##" >"$1" || true
-  wc -l <"$1" | tr -d ' '
-}
-CLOUD_ONLY_TXT="$STATE_DIR/$BACKUP_NAME.cloud-only.txt"
 
 # ---- pick a mode ----
 mode=quick; why=""
@@ -375,7 +350,7 @@ elif [[ ! -f "$CHANGE_STAMP" || ! -f "$FULL_STAMP" ]]; then mode=full; why="firs
 elif [[ -n "$(find "$FULL_STAMP" -mmin +$(( FULL_SYNC_HOURS * 60 )))" ]]; then mode=full; why="scheduled every ${FULL_SYNC_HOURS}h"
 fi
 
-rc=0; files_uploaded=0; stage_failed=0; cloud_missed=0
+rc=0; files_uploaded=0; stage_failed=0
 : >"$STAGE_EVENTS"
 if [[ "$mode" == quick ]]; then
   list_files -newer "$CHANGE_STAMP"
@@ -448,18 +423,14 @@ if [[ "$mode" == full ]]; then
     exit 0
   fi
 
-  cloud_before=$(list_cloud_only "$CLOUD_ONLY_TXT")
-  if (( cloud_before > 0 )); then
-    log "$cloud_before file(s) on this Mac are cloud-only (not downloaded; list: $CLOUD_ONLY_TXT). Any that need uploading are read anyway, which may make macOS download them; how each one fares is logged after the upload."
-  fi
 
   if (( to_upload > 0 )); then upload_files "$UPLOAD_LIST" || rc=$?; fi
 fi
 
-# Files that vanished or couldn't be read, and cloud-only files that couldn't
-# be uploaded, make the run partial; the next full sync tries them again.
+# Files that vanished or couldn't be read make the run partial; the next full
+# sync tries them again.
 report_staging
-if (( stage_failed > 0 || cloud_missed > 0 )) && (( rc == 0 )); then rc=2; fi
+if (( stage_failed > 0 )) && (( rc == 0 )); then rc=2; fi
 
 secs=$(( $(date +%s) - start ))
 duration="$((secs / 3600))h$(( (secs % 3600) / 60 ))m$((secs % 60))s"
