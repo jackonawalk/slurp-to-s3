@@ -2,17 +2,17 @@
 # Back up $HOME to S3. Run by launchd every hour, or manually via `make backup`.
 #
 # `find` decides WHAT is backed up (it skips excluded folders without walking
-# them); the AWS CLI does the uploading.
-#   quick (most runs)  files modified since the last successful run are cloned
-#                      (APFS copy-on-write: instant, no extra space) into a
-#                      staging folder and uploaded with `aws s3 cp`.
+# them); the AWS CLI does the uploading. Both modes upload the same way: the
+# files are APFS-cloned into a staging folder in batches (instant, no extra
+# space, frozen at that moment) and sent with `aws s3 cp`.
+#   quick (most runs)  uploads files modified since the last successful run.
 #                      No bucket listing, nearly no CPU.
-#   full               every file find lists is symlinked into the staging
-#                      folder and `aws s3 sync` uploads whatever the bucket is
-#                      missing or has an older copy of. Runs on the first
-#                      backup, every FULL_SYNC_HOURS, when a quick run finds too
-#                      many changes, or with FULL=1. Catches files that arrive
-#                      with old modification dates (moved in, unzipped).
+#   full               compares every file with the bucket first (`aws s3 sync
+#                      --dryrun` over a tree of symlinks) and uploads what the
+#                      bucket is missing or has an older copy of. Runs on the
+#                      first backup, every FULL_SYNC_HOURS, when a quick run
+#                      finds too many changes, or with FULL=1. Catches files that
+#                      arrive with old modification dates (moved in, unzipped).
 # Nothing is ever deleted from S3: a file removed from this Mac stays there.
 #
 # Environment switches:
@@ -43,6 +43,7 @@ fi
 
 load_config
 load_state
+[[ -x "$STAGE_BIN" ]] || die "Staging helper not found ($STAGE_BIN). Run 'make install'."
 
 LAST_RUN_FILE="$STATE_DIR/$BACKUP_NAME.last-run"
 LOCK_FILE="$LOG_DIR/backup.lock"
@@ -58,8 +59,14 @@ STAGING="$STATE_DIR/staging"
 CHANGED_LIST="$STATE_DIR/changed.list"
 QUICK_MAX_FILES=20000                       # more changes than this -> just do a full sync
 HISTORY_FILE="$STATE_DIR/$BACKUP_NAME.history"          # one line per run, for the menu bar
-FULL_INFO="$STATE_DIR/$BACKUP_NAME.last-full-info"      # "<epoch> <files listed> <cloud-only>"
 UPLOAD_COUNT="$STATE_DIR/upload-count"                  # files uploaded by the latest aws call
+RECENT_FILES="$STATE_DIR/$BACKUP_NAME.recent-files.json" # the last two uploads, newest first (JSON list)
+UPLOAD_LIST="$STATE_DIR/upload.list"                    # full sync: files the bucket lacks (NUL-separated)
+COMPARE_OUT="$STATE_DIR/compare.txt"                    # full sync: output of the bucket comparison
+STAGE_EVENTS="$STATE_DIR/$BACKUP_NAME.stage-events.txt" # per-file staging failures and cloud-only outcomes
+UPLOADED_TXT="$STATE_DIR/$BACKUP_NAME.uploaded.txt"     # every file uploaded by the latest run
+CLOUD_REPORT="$STATE_DIR/$BACKUP_NAME.cloud-only-report.txt"  # how each cloud-only file fared, latest run
+BATCH_FILES=2000                            # files cloned and uploaded at a time
 
 clear_staging() {
   # Only ever delete our own staging folder. It holds clones or symlinks, so
@@ -69,26 +76,24 @@ clear_staging() {
 }
 
 # ---- status for the menu bar app (menubar/SlurpMenu.swift) ----
-# status.json holds the current phase plus recent runs. Only numbers and fixed
-# words go in it (no file names), so no JSON escaping is needed.
-status_tail() {
-  local recent="" t st m f d c full="null"
-  if [[ -f "$HISTORY_FILE" ]]; then
-    while IFS=$'\t' read -r t st m f d; do
-      recent+="${recent:+,}{\"time\":$t,\"status\":\"$st\",\"mode\":\"$m\",\"files\":${f:-0},\"duration\":\"$d\"}"
-    done < <(tail -n 8 "$HISTORY_FILE" | tail -r)
+# status.json holds the current phase, the last two files uploaded, the last
+# run and the schedule. File names are JSON-escaped by track_upload, which
+# keeps them in $RECENT_FILES; everything else is numbers and fixed words.
+status_tail() {   # the last finished run, and the schedule (for "next backup")
+  local t st last="null"
+  if [[ -f "$HISTORY_FILE" ]] && IFS=$'\t' read -r t st _ < <(tail -n 1 "$HISTORY_FILE"); then
+    last="{\"time\":$t,\"status\":\"$st\"}"
   fi
-  if [[ -f "$FULL_INFO" ]] && read -r t f c <"$FULL_INFO"; then
-    full="{\"time\":$t,\"files\":$f,\"cloud_only\":$c}"
-  fi
-  printf '"recent":[%s],"last_full":%s' "$recent" "$full"
+  printf '"last":%s,"interval":%d' "$last" $(( BACKUP_INTERVAL_MINUTES * 60 ))
 }
 status_head() {
-  printf '"pid":%d,"started":%d,"mode":"%s","files_total":%d' $$ "${start:-0}" "${mode:-}" "${listed:-0}"
+  printf '"pid":%d,"started":%d,"mode":"%s","files_total":%d,"resuming":%s' \
+    $$ "${start:-0}" "${mode:-}" "${listed:-0}" "${resuming:-false}"
 }
+recent_files() { if [[ -s "$RECENT_FILES" ]]; then cat "$RECENT_FILES"; else printf '[]'; fi; }
 write_status() {   # $1 = JSON fields describing the current phase
-  { printf '{%s,%s,' "$(status_head)" "$1"; status_tail; printf '}\n'; } >"$STATUS_FILE.tmp" \
-    && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE"
+  { printf '{%s,%s,"files":%s,' "$(status_head)" "$1" "$(recent_files)"; status_tail; printf '}\n'; } \
+    >"$STATUS_FILE.tmp" && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE"
 }
 record_run() {     # $1 status, $2 mode, $3 files uploaded, $4 duration
   printf '%s\t%s\t%s\t%s\t%s\n' "$(date +%s)" "$1" "$2" "${3:-0}" "$4" >>"$HISTORY_FILE"
@@ -98,11 +103,16 @@ record_run() {     # $1 status, $2 mode, $3 files uploaded, $4 duration
 }
 
 # Read the AWS CLI's output as it uploads. Errors and warnings pass through to
-# the log; per-file "upload:" lines are only counted (a first backup would add
+# the log; per-file "upload:" lines are counted (for the run history) and the
+# last two names kept for the menu bar (a first backup would add
 # hundreds of thousands of lines); "Completed ..." progress lines refresh
 # status.json at most every 2 seconds. Writes the upload count to $UPLOAD_COUNT.
 track_upload() {
-  awk -v status="$STATUS_FILE" -v head="$(status_head)" -v tail="$(status_tail)" -v countfile="$UPLOAD_COUNT" '
+  # The saved file names go in through the environment: awk -v would undo their JSON escaping.
+  SLURP_PREV_FILES="$(recent_files)" \
+  awk -v status="$STATUS_FILE" -v head="$(status_head)" -v tail="$(status_tail)" -v countfile="$UPLOAD_COUNT" \
+      -v staging="$STAGING/" -v recentfile="$RECENT_FILES" -v uploadedfile="$UPLOADED_TXT" \
+      -v base="${up_done:-0}" -v grand="${up_total:-0}" '
     function bytes(s,   n, u) {
       n = s + 0; u = s; sub(/^[0-9.]+ */, "", u)
       if (u ~ /^KiB/) n *= 1024; else if (u ~ /^MiB/) n *= 1048576
@@ -110,36 +120,61 @@ track_upload() {
       return n
     }
     function now() { srand(); return srand() }   # this awk has no systime()
+    function js(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, " ", s); return "\"" s "\"" }
+    function first(list,   i, c) {   # first string of a JSON list we wrote, still escaped
+      if (substr(list, 2, 1) != "\"") return ""
+      for (i = 3; i <= length(list); i++) {
+        c = substr(list, i, 1)
+        if (c == "\\") i++; else if (c == "\"") return substr(list, 2, i - 1)
+      }
+      return ""
+    }
     function write(force,   t, tmp) {
       t = now(); if (!force && t - last < 2) return; last = t
+      if (up > 0) {
+        files = "[" j1 (j2 != "" ? "," j2 : "") "]"
+        printf "%s\n", files > recentfile; close(recentfile)
+      }
       tmp = status ".tmp"
-      printf "{%s,\"phase\":\"uploading\",\"files_uploaded\":%d,\"bytes_done\":%.0f,\"bytes_total\":%.0f,\"total_estimated\":%s,\"speed\":\"%s\",\"files_left\":%d,\"files_left_estimated\":%s,%s}\n", \
-        head, up, done, total, (est ? "true" : "false"), speed, left, (lest ? "true" : "false"), tail > tmp
+      printf "{%s,\"phase\":\"uploading\",\"bytes_done\":%.0f,\"bytes_total\":%.0f,\"total_estimated\":%s,\"speed\":\"%s\",\"files\":%s,%s}\n", \
+        head, base + done, (grand > 0 ? grand : total), (grand > 0 || !est ? "false" : "true"), speed, files, tail > tmp
       close(tmp); system("mv -f \"" tmp "\" \"" status "\"")
     }
-    BEGIN { RS = "[\r\n]"; last = 0 }
+    BEGIN { RS = "[\r\n]"; last = 0; files = ENVIRON["SLURP_PREV_FILES"]; j1 = first(files) }
     /^Completed / {   # Completed 1.2 GiB/~9.5 GiB (8.1 MiB/s) with ~1234 file(s) remaining
       l = substr($0, 11); i = index(l, "/"); done = bytes(substr(l, 1, i - 1)); l = substr(l, i + 1)
       i = index(l, " ("); t = substr(l, 1, i - 1); est = (t ~ /^~/); sub(/^~/, "", t); total = bytes(t)
       l = substr(l, i + 2); i = index(l, ")"); speed = substr(l, 1, i - 1)
-      l = substr(l, i + 7); lest = (l ~ /^~/); sub(/^~/, "", l); left = l + 0
       write(0); next
     }
-    /^upload: / { up++; write(0); next }
+    /^upload: / {   # upload: Documents/notes.txt to s3://bucket/<machine>/home/Documents/notes.txt
+      up++; l = substr($0, 9); i = 0
+      while ((j = index(substr(l, i + 1), " to s3://")) > 0) i += j
+      if (i > 0) { p = substr(l, 1, i - 1); sub(/^\.\//, "", p); j2 = j1; j1 = js(p); print p >> uploadedfile }
+      write(0); next
+    }
     /^[[:space:]]*$/ { next }
-    { print; fflush() }
-    END { write(1); print up + 0 > countfile }
+    {   # log errors with paths relative to the home folder, not the staging folder
+      line = $0
+      while ((i = index(line, staging)) > 0) line = substr(line, 1, i - 1) substr(line, i + length(staging))
+      print line; fflush()
+    }
+    END { write(1); print up + 0 > countfile; close(uploadedfile) }
   '
 }
 
-have_lock=""; finished=""
+have_lock=""; finished=""; interrupted=""
 # shellcheck disable=SC2329  # invoked via `trap on_exit EXIT`
 on_exit() {
   local rc=$?
   trap - ERR   # cleanup is best effort; don't log its own hiccups as errors
   if [[ -n "$have_lock" ]]; then rm -f "$LOCK_FILE"; fi
-  clear_staging
-  if [[ -z "$finished" && $rc -ne 0 ]]; then
+  ( clear_staging ) 2>/dev/null || true   # subshell: a refusal must not cut the cleanup short
+  if [[ -z "$finished" && -n "$interrupted" ]]; then
+    # Stopped on purpose or by a shutdown: not an error, no notification.
+    log "Backup interrupted (stopped, or the Mac shut down). The next run picks up where this one left off."
+    if [[ -n "$have_lock" && -z "${DRYRUN:-}" ]]; then record_run interrupted "${mode:-unknown}" "${files_uploaded:-0}" "-" 2>/dev/null || true; fi
+  elif [[ -z "$finished" && $rc -ne 0 ]]; then
     log "Backup ABORTED unexpectedly (exit $rc); see the ERROR line above. Re-run with SLURP_DEBUG=1 for a full trace."
     { printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "failed" "$rc" "-" "${mode:-unknown}" \
         >"$LAST_RUN_FILE"; } 2>/dev/null || true
@@ -149,6 +184,7 @@ on_exit() {
   if [[ -n "$have_lock" ]]; then write_status '"phase":"idle"' 2>/dev/null || true; fi
 }
 trap on_exit EXIT
+trap 'interrupted=1; exit 143' TERM INT HUP
 
 # One backup at a time. shlock clears stale locks left by dead processes.
 if ! shlock -f "$LOCK_FILE" -p $$; then
@@ -205,6 +241,13 @@ log "Run started: slurp-to-s3 $version | $(aws --version 2>&1 | cut -d' ' -f1) |
 
 touch "$RUN_STAMP"
 start=$(date +%s)
+# Resuming: the previous run didn't finish (failed, was stopped, or the Mac
+# restarted mid-run and left its status unfinished).
+resuming=false
+if [[ -f "$STATUS_FILE" ]] && ! grep -q '"phase":"idle"' "$STATUS_FILE"; then resuming=true; fi
+if [[ -f "$HISTORY_FILE" ]]; then
+  case "$(tail -n 1 "$HISTORY_FILE" | cut -f2)" in failed|interrupted) resuming=true ;; esac
+fi
 write_status '"phase":"listing"'
 
 # ---- excludes as `find` expressions ----
@@ -231,28 +274,85 @@ list_files() {
   fi
 }
 
-# Build $STAGING as a tree of symlinks, one per file in $CHANGED_LIST, laid out
-# like the home folder. Links take no space and never touch the originals;
-# `aws s3 sync` follows them and reads the real files.
-link_dir=""; link_batch=()
-flush_links() {
-  if (( ${#link_batch[@]} > 0 )); then
-    mkdir -p "$STAGING/$link_dir"
-    ln -s "${link_batch[@]}" "$STAGING/$link_dir/" 2>/dev/null || log "    couldn't stage some files in: ${link_dir:-.}"
-    link_batch=()
-  fi
+# ---- staging: helper/slurp-to-s3-stage.c does the per-file work ----
+# stage <link|clone|size> <list> [start count]: run the helper on a list from
+# list_files. Sets h_done h_failed h_bytes h_end. Per-file events (failures,
+# cloud-only outcomes) are appended to $STAGE_EVENTS.
+stage() {
+  local out events="$STAGE_EVENTS"
+  if [[ "$1" == size ]]; then events=/dev/null; fi   # clone reports the same files again
+  out="$("$STAGE_BIN" "$1" "$SOURCE" "$STAGING" "${3:-0}" "${4:-0}" <"$2" 2>>"$events")" \
+    || die "The staging helper failed ($STAGE_BIN). Run 'make install' to rebuild it."
+  read -r h_done h_failed h_bytes h_end <<<"$out"
 }
-stage_links() {
-  local f rel dir
-  clear_staging; mkdir -p "$STAGING"
-  link_dir=""; link_batch=()
-  while IFS= read -r -d '' f; do
-    rel="${f#"$SOURCE"/}"
-    if [[ "$rel" == */* ]]; then dir="${rel%/*}"; else dir=""; fi
-    if [[ "$dir" != "$link_dir" || ${#link_batch[@]} -ge 200 ]]; then flush_links; link_dir="$dir"; fi
-    link_batch+=("$f")
-  done <"$CHANGED_LIST"
-  flush_links
+
+# Upload every file in list $1: clone a batch of $BATCH_FILES into $STAGING
+# (APFS clones: instant, no extra space, frozen at that moment so a file being
+# written can't upload half-changed), `aws s3 cp` it, clear it, repeat.
+# Batches keep the space clones can hold on to small. Run from inside the
+# staging folder so the CLI prints home-relative paths. No --delete anywhere:
+# files removed from this Mac stay in S3. caffeinate -i: don't let idle sleep
+# pause a long upload (closing the lid still sleeps).
+# Sets $files_uploaded and $stage_failed; returns the worst AWS CLI exit code.
+upload_files() {
+  local list="$1" pos=0 r worst=0 batch_bytes   # not "start": that's the run's start time
+  : >"$UPLOADED_TXT"
+  stage size "$1"
+  up_total=$h_bytes; up_done=0
+  while :; do
+    clear_staging; mkdir -p "$STAGING"
+    stage clone "$list" "$pos" "$BATCH_FILES"
+    stage_failed=$((stage_failed + h_failed)); batch_bytes=$h_bytes
+    if (( h_done > 0 )); then
+      r=0
+      ( cd "$STAGING" && caffeinate -i aws s3 cp . "$dest" --recursive "${upload_args[@]}" ) 2>&1 | track_upload || r=$?
+      files_uploaded=$((files_uploaded + $(cat "$UPLOAD_COUNT" 2>/dev/null || echo 0)))
+      if (( r != 0 && r != 2 )); then worst=$r; elif (( r == 2 && worst == 0 )); then worst=2; fi
+    fi
+    up_done=$((up_done + batch_bytes))
+    if (( h_end == 1 )); then break; fi
+    pos=$((pos + BATCH_FILES))
+  done
+  clear_staging
+  return "$worst"
+}
+
+# Log what happened to files during staging: the ones that couldn't be read,
+# and how every cloud-only file fared (cloned or linked, uploaded or not,
+# still cloud-only afterwards). Details per file go to $CLOUD_REPORT.
+# Sets $cloud_missed: cloud-only files that didn't make it into S3.
+report_staging() {
+  local fails clouds still="$STATE_DIR/cloud-check.txt"
+  cloud_missed=0
+  fails=$(grep -c '^FAIL' "$STAGE_EVENTS" || true)
+  if (( fails > 0 )); then
+    log "$fails file(s) couldn't be read; the next full sync will retry them. First 10 (full list: $STAGE_EVENTS):"
+    # One awk, no `| head`: head exiting early would SIGPIPE grep and, under
+    # pipefail, abort the whole run (exit 141).
+    awk -F'\t' '$1 == "FAIL" && n++ < 10 { print "    " $2 " (" $3 ")" }' "$STAGE_EVENTS"
+  fi
+  clouds=$(grep -c '^CLOUD' "$STAGE_EVENTS" || true)
+  if (( clouds == 0 )); then return 0; fi
+  # Which of them are still cloud-only now that the upload is done?
+  grep '^CLOUD' "$STAGE_EVENTS" | cut -f2 | awk -v src="$SOURCE/" '{ printf "%s%s%c", src, $0, 0 }' >"$STATE_DIR/cloud.list"
+  "$STAGE_BIN" check "$SOURCE" - <"$STATE_DIR/cloud.list" 2>"$still" >/dev/null || true
+  awk -F'\t' -v up="$UPLOADED_TXT" -v still="$still" -v report="$CLOUD_REPORT" '
+    FILENAME == up    { uploaded[$0] = 1; next }
+    FILENAME == still { if ($1 == "DATALESS") dl[$2] = 1; next }
+    $1 == "CLOUD" {
+      n++; how[$3]++; u = ($2 in uploaded); c = ($2 in dl); nu += u; nc += c
+      printf "%s\tstaging: %s\tuploaded: %s\tstill cloud-only: %s\n", $2, $3, (u ? "yes" : "no"), (c ? "yes" : "no") > report
+    }
+    END {
+      printf "%d %d %d\n", n, nu, nc
+      for (h in how) printf "%d\t%s\n", how[h], h
+    }' "$UPLOADED_TXT" "$still" "$STAGE_EVENTS" >"$STATE_DIR/cloud-summary.txt"
+  local n nu nc
+  read -r n nu nc <"$STATE_DIR/cloud-summary.txt"
+  cloud_missed=$((n - nu))
+  log "Cloud-only files in this run: $n. Uploaded: $nu. Not uploaded: $cloud_missed. Still cloud-only now: $nc. How they were staged:"
+  tail -n +2 "$STATE_DIR/cloud-summary.txt" | sort -rn | awk -F'\t' '{ printf "    %6d  %s\n", $1, $2 }'
+  log "    Per-file details: $CLOUD_REPORT"
 }
 
 # Files that iCloud ("Optimize Mac Storage") or a cloud drive's online-only mode
@@ -275,90 +375,91 @@ elif [[ ! -f "$CHANGE_STAMP" || ! -f "$FULL_STAMP" ]]; then mode=full; why="firs
 elif [[ -n "$(find "$FULL_STAMP" -mmin +$(( FULL_SYNC_HOURS * 60 )))" ]]; then mode=full; why="scheduled every ${FULL_SYNC_HOURS}h"
 fi
 
-rc=0; files_uploaded=""
+rc=0; files_uploaded=0; stage_failed=0; cloud_missed=0
+: >"$STAGE_EVENTS"
 if [[ "$mode" == quick ]]; then
   list_files -newer "$CHANGE_STAMP"
-  changed=$listed
-
-  if (( changed > QUICK_MAX_FILES )); then
-    mode=full; why="$changed changed files (over $QUICK_MAX_FILES)"
-  elif (( changed == 0 )); then
-    files_uploaded=0
+  if (( listed > QUICK_MAX_FILES )); then
+    mode=full; why="$listed changed files (over $QUICK_MAX_FILES)"
+  elif (( listed == 0 )); then
     log "Quick backup: no changes."
   else
     tr '\0' '\n' <"$CHANGED_LIST" | sed "s#^$SOURCE/##" >"$CHANGED_TXT"
-    log "Quick backup: $changed changed file(s) -> $dest. First 10 (full list: $CHANGED_TXT):"
+    log "Quick backup: $listed changed file(s) -> $dest. First 10 (full list: $CHANGED_TXT):"
     head -10 "$CHANGED_TXT" | sed 's/^/    /'
-    clear_staging; mkdir -p "$STAGING"
-    copied=0; failed=0
-    while IFS= read -r -d '' f; do
-      rel="${f#"$SOURCE"/}"
-      if [[ "$rel" == */* && ! -d "$STAGING/${rel%/*}" ]]; then mkdir -p "$STAGING/${rel%/*}"; fi
-      # -c = APFS clone (instant, shares blocks); fall back to a normal copy.
-      if cp -c -p "$f" "$STAGING/$rel" 2>/dev/null || cp -p "$f" "$STAGING/$rel" 2>/dev/null; then
-        copied=$((copied + 1))
-      else
-        failed=$((failed + 1))   # vanished or unreadable; the next full sync retries
-        log "    couldn't read: ${f#"$SOURCE"/}"
-      fi
-    done <"$CHANGED_LIST"
-
-    listed=$copied
-    caffeinate -i aws s3 cp "$STAGING" "$dest" --recursive "${upload_args[@]}" 2>&1 | track_upload || rc=$?
-    clear_staging
-    files_uploaded=$(cat "$UPLOAD_COUNT" 2>/dev/null || echo "$copied")
-    if (( failed > 0 )); then
-      log "$failed file(s) changed but couldn't be read; the next full sync will retry them."
-      if (( rc == 0 )); then rc=2; fi
-    fi
+    upload_files "$CHANGED_LIST" || rc=$?
   fi
 fi
 
 if [[ "$mode" == full ]]; then
   log "Full sync ($why): $SOURCE -> $dest"
   list_files
-  write_status "\"phase\":\"staging\""
-  stage_links
-  log "Found $listed file(s) to compare with the bucket."
+  log "Found $listed file(s); comparing them with the bucket."
+  write_status '"phase":"staging"'
+
+  # Compare: symlink every file into $STAGING and let `aws s3 sync --dryrun`
+  # list the ones the bucket is missing or has an older copy of. One bucket
+  # listing, nothing uploaded. Those files then go through upload_files.
+  clear_staging; mkdir -p "$STAGING"
+  stage link "$CHANGED_LIST"
+  stage_failed=$((stage_failed + h_failed))
+  compare_rc=0
+  ( cd "$STAGING" && caffeinate -i aws s3 sync . "$dest" "${upload_args[@]}" --dryrun --no-progress ) \
+    >"$COMPARE_OUT" 2>&1 || compare_rc=$?
+  clear_staging
+  # "(dryrun) upload: <path> to s3://..." -> the upload list. Anything else the
+  # CLI said (warnings) goes to the log, with home-relative paths.
+  : >"$UPLOAD_LIST.txt"
+  awk -v src="$SOURCE/" -v staging="$STAGING/" -v out="$UPLOAD_LIST.txt" '
+    /^\(dryrun\) upload: / {
+      l = substr($0, 18); i = 0
+      while ((j = index(substr(l, i + 1), " to s3://")) > 0) i += j
+      if (i > 0) { p = substr(l, 1, i - 1); sub(/^\.\//, "", p); print src p > out }
+      next
+    }
+    /^[[:space:]]*$/ { next }
+    {
+      line = $0
+      while ((i = index(line, "/private" staging)) > 0) line = substr(line, 1, i - 1) substr(line, i + 8 + length(staging))
+      while ((i = index(line, staging)) > 0) line = substr(line, 1, i - 1) substr(line, i + length(staging))
+      print line
+    }
+  ' "$COMPARE_OUT"
+  tr '\n' '\0' <"$UPLOAD_LIST.txt" >"$UPLOAD_LIST"
+  to_upload=$(wc -l <"$UPLOAD_LIST.txt" | tr -d ' ')
+  if (( compare_rc != 0 && compare_rc != 2 )); then
+    log "Comparing with the bucket FAILED (exit $compare_rc); nothing uploaded this run."
+    rc=$compare_rc; to_upload=0
+  else
+    log "$to_upload of $listed file(s) need uploading."
+    # 2 = the CLI skipped some files (warnings above): the run is partial.
+    if (( compare_rc == 2 && rc == 0 )); then rc=2; fi
+  fi
 
   # ---- dry run: preview, upload nothing ----
   if [[ -n "${DRYRUN:-}" ]]; then
     plan_file="$LOG_DIR/dryrun-$(date +%Y%m%d-%H%M%S).txt"
-    ( cd "$STAGING" && caffeinate -i aws s3 sync . "$dest" "${upload_args[@]}" --no-progress --dryrun ) >"$plan_file" 2>&1 || true
-    uploads=$(grep -c '^(dryrun) upload:' "$plan_file" || true)
-    log "DRY RUN: would upload $uploads of $listed file(s); nothing was uploaded. Full list: $plan_file"
+    sed "s#^$SOURCE/##" "$UPLOAD_LIST.txt" >"$plan_file"
+    log "DRY RUN: would upload $to_upload of $listed file(s); nothing was uploaded. Full list: $plan_file"
     echo "Files to upload, by folder (top 25):"
-    grep '^(dryrun) upload:' "$plan_file" \
-      | sed -E "s#.* to ${dest//./\\.}/##" \
-      | awk -F/ '{ if (NF<=2) k=$1; else if ($1=="Library") k=$1"/"$2"/"$3; else k=$1"/"$2; c[k]++ } END { for (k in c) printf "%8d  %s\n", c[k], k }' \
+    awk -F/ '{ if (NF<=2) k=$1; else if ($1=="Library") k=$1"/"$2"/"$3; else k=$1"/"$2; c[k]++ } END { for (k in c) printf "%8d  %s\n", c[k], k }' "$plan_file" \
       | sort -rn | head -25 || true
-    grep -v '^(dryrun) ' "$plan_file" | head -20 || true
     finished=1
     exit 0
   fi
 
   cloud_before=$(list_cloud_only "$CLOUD_ONLY_TXT")
   if (( cloud_before > 0 )); then
-    log "$cloud_before file(s) are cloud-only (not downloaded to this Mac). macOS should download each one as the sync reads it, which uses disk space; any it can't are reported after the sync."
+    log "$cloud_before file(s) on this Mac are cloud-only (not downloaded; list: $CLOUD_ONLY_TXT). Any that need uploading are read anyway, which may make macOS download them; how each one fares is logged after the upload."
   fi
 
-  # The AWS CLI compares the staged files with the bucket and uploads what is
-  # missing or changed. No --delete: files removed from this Mac stay in S3.
-  # caffeinate -i: don't let idle sleep pause a long sync (closing the lid still sleeps).
-  write_status '"phase":"uploading"'
-  ( cd "$STAGING" && caffeinate -i aws s3 sync . "$dest" "${upload_args[@]}" ) 2>&1 | track_upload || rc=$?
-  clear_staging
-  files_uploaded=$(cat "$UPLOAD_COUNT" 2>/dev/null || echo 0)
-
-  # Anything still cloud-only now was never downloaded, so S3 has no copy of
-  # its contents. Logged as a warning and marks the run partial (no notification).
-  cloud_after=$(list_cloud_only "$CLOUD_ONLY_TXT")
-  if (( cloud_after > 0 )); then
-    log "WARNING: $cloud_after cloud-only file(s) could not be downloaded and are NOT backed up. Turn off \"Optimize Mac Storage\" (see README → Cloud data). First 5 (full list: $CLOUD_ONLY_TXT):"
-    head -5 "$CLOUD_ONLY_TXT" | sed 's/^/    /'
-    if (( rc == 0 )); then rc=2; fi
-  fi
+  if (( to_upload > 0 )); then upload_files "$UPLOAD_LIST" || rc=$?; fi
 fi
+
+# Files that vanished or couldn't be read, and cloud-only files that couldn't
+# be uploaded, make the run partial; the next full sync tries them again.
+report_staging
+if (( stage_failed > 0 || cloud_missed > 0 )) && (( rc == 0 )); then rc=2; fi
 
 secs=$(( $(date +%s) - start ))
 duration="$((secs / 3600))h$(( (secs % 3600) / 60 ))m$((secs % 60))s"
@@ -379,9 +480,6 @@ if [[ "$status" != "failed" ]]; then
 fi
 printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$status" "$rc" "$duration" "$mode" >"$LAST_RUN_FILE"
 record_run "$status" "$mode" "${files_uploaded:-0}" "$duration"
-if [[ "$mode" == full && "$status" != "failed" ]]; then
-  printf '%s %s %s\n' "$start" "${listed:-0}" "${cloud_after:-0}" >"$FULL_INFO"
-fi
 
 # Keep 30 days of logs.
 find "$LOG_DIR" \( -name 'backup-*.log' -o -name 'dryrun-*.txt' \) -mtime +30 -delete 2>/dev/null || true

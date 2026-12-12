@@ -20,6 +20,8 @@ LAUNCHER_SRC="$REPO_DIR/launcher/slurp-to-s3-backup.c"
 LAUNCHER_BIN="$STATE_DIR/slurp-to-s3-backup"
 AGENT_LABEL="com.slurp-to-s3.backup"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
+STAGE_SRC="$REPO_DIR/helper/slurp-to-s3-stage.c"
+STAGE_BIN="$HOME/Library/Application Support/slurp-to-s3/slurp-to-s3-stage"
 MENU_SRC="$REPO_DIR/menubar/SlurpMenu.swift"
 MENU_BIN="$STATE_DIR/slurp-to-s3-menu"
 MENU_LABEL="com.slurp-to-s3.menu"
@@ -159,4 +161,17 @@ remote_root() { printf 's3://%s/%s/home' "$BUCKET" "$1"; }
 notify() {
   # Best effort macOS notification; never fail the caller.
   osascript -e "display notification \"${2//\"/\\\"}\" with title \"${1//\"/\\\"}\"" >/dev/null 2>&1 || true
+}
+
+# Build the staging helper (helper/slurp-to-s3-stage.c) if it's missing or its
+# source changed. It needs no Full Disk Access of its own: it runs under the launcher.
+build_stage_helper() {
+  local id; id="$(shasum -a 256 <"$STAGE_SRC" | cut -d' ' -f1)"
+  if [[ -x "$STAGE_BIN" && "$(cat "$STAGE_BIN.build-id" 2>/dev/null)" == "$id" ]]; then return 0; fi
+  xcode-select -p >/dev/null 2>&1 || die "Xcode Command Line Tools are needed. Install them with: xcode-select --install"
+  mkdir -p "$(dirname "$STAGE_BIN")"
+  cc -Wall -Wextra -Werror -O2 -o "$STAGE_BIN.new" "$STAGE_SRC" || die "Failed to build the staging helper."
+  mv -f "$STAGE_BIN.new" "$STAGE_BIN"
+  printf '%s\n' "$id" >"$STAGE_BIN.build-id"
+  ok "Built staging helper: $STAGE_BIN"
 }

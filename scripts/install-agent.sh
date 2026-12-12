@@ -29,6 +29,8 @@ if [[ ! -x "$LAUNCHER_BIN" || "$(cat "$LAUNCHER_BIN.build-id" 2>/dev/null)" != "
   fi
 fi
 
+build_stage_helper
+
 aws_dir="$(dirname "$(command -v aws)")"
 path="$aws_dir:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 interval=$(( BACKUP_INTERVAL_MINUTES * 60 ))

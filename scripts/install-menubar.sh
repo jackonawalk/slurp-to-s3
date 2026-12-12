@@ -19,5 +19,10 @@ sed -e "s|__LABEL__|$MENU_LABEL|g" \
 plutil -lint "$MENU_PLIST" >/dev/null || die "Generated plist is invalid: $MENU_PLIST"
 
 launchctl bootout "gui/$(id -u)/$MENU_LABEL" 2>/dev/null || true
+# bootout returns before the old copy is fully unloaded; wait up to 5 s for it.
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  launchctl print "gui/$(id -u)/$MENU_LABEL" >/dev/null 2>&1 || break
+  sleep 0.5
+done
 launchctl bootstrap "gui/$(id -u)" "$MENU_PLIST"
 ok "Menu bar item running (look for the circle icon, top right). It starts at every login."

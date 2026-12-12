@@ -60,10 +60,17 @@ Run `make status` afterwards. If access is still missing, it shows a warning.
 
 ### Menu bar
 
-`make install` also adds a small icon to the menu bar: a checkmark when backups are up to date, an arrow while one runs, a warning triangle after a failure. Its menu shows:
+`make install` also adds a small icon to the menu bar. Its menu starts with one status line:
 
-- **While a backup runs:** the phase (finding files, preparing, uploading), data uploaded with speed and a progress bar, files uploaded and files to go. The percentage appears once the AWS CLI knows the total.
-- **Otherwise:** when the last backup ran and how it went, how many files the last full sync checked, any cloud-only files it couldn't back up, and the last few runs.
+| Status | Icon | Meaning |
+|---|---|---|
+| `Slurp: next backup in 42 minutes` | checkmark | The last backup finished |
+| `Slurp: finding files…`, `preparing…`, `uploading…` | arrow | A backup is running; uploads show a progress bar with data uploaded and speed |
+| `Slurp: resuming…` | arrow | A backup is picking up after one that failed or was interrupted |
+| `Slurp: interrupted` | pause | The last backup was stopped or the Mac shut down mid-run; the next one resumes it |
+| `Slurp: error` | warning | The last backup failed; see the log |
+
+Below it are two files: the one uploading right now and the last one finished (or the last two finished when nothing is uploading). Each shows just the file name: hover for the full path, click to show it in Finder. Then come the time of the last backup and Show Log. To find the file in progress, the menu bar item asks macOS which file the backup's `aws` process has open; the AWS CLI only reports a file once it's done.
 
 It only reads `~/Library/Application Support/slurp-to-s3/status.json`, which each backup writes, and needs no special access. Choose **Quit** to hide it until your next login, or run `make menubar` to start it again.
 
@@ -76,12 +83,13 @@ launchd (every hour)
   └─ scripts/backup.sh  (reads the backup key from the macOS Keychain)
        ├─ quick run (most hours)
        │    find ~ -newer <last run>, skipping excluded folders
-       │    → clone changed files into a staging folder (APFS, instant, no extra space)
-       │    → aws s3 cp --recursive staging s3://<bucket>/<this-mac>/home
-       └─ full sync (first run, then every 24h)
-            find ~, skipping excluded folders
-            → symlink every file into the staging folder
-            → aws s3 sync staging s3://<bucket>/<this-mac>/home
+       ├─ full sync (first run, then every 24h)
+       │    find ~, skipping excluded folders
+       │    → symlink every file into a staging folder
+       │    → aws s3 sync --dryrun: which files is the bucket missing?
+       └─ either way, for the files to upload, 2,000 at a time:
+            → clone them into the staging folder (APFS, instant, no extra space)
+            → aws s3 cp --recursive staging s3://<bucket>/<this-mac>/home
                                    │
                ┌───────────────────┴─────────────────────┐
                │ S3 bucket (versioned, encrypted, private)│
@@ -92,7 +100,8 @@ launchd (every hour)
 
 - **`find` picks the files, the AWS CLI uploads them.** `find` skips excluded folders without walking them, so `node_modules`, caches and hidden folders cost nothing in either mode.
 - **Quick runs** cost almost nothing. Nothing lists the bucket, so there are no request charges. In testing it found changed files across 350k files in 0.2 s using under 2 MB of memory, compared with 111 s and ~100 MB for a full `aws s3 sync` scan.
-- **Full syncs** (`FULL_SYNC_HOURS`, 24 by default) compare every file `find` lists with the bucket and upload what is missing or newer. They catch files a quick run can't see, because their modification date is older than the last run (moved in, unzipped or copied with dates preserved). A full sync also runs if a quick run finds more than 20,000 changed files.
+- **Full syncs** (`FULL_SYNC_HOURS`, 24 by default) compare every file `find` lists with the bucket (one bucket listing, nothing uploaded) and then upload only what is missing or newer. They catch files a quick run can't see, because their modification date is older than the last run (moved in, unzipped or copied with dates preserved). A full sync also runs if a quick run finds more than 20,000 changed files.
+- **Staging** is done by a small C helper ([`helper/slurp-to-s3-stage.c`](helper/slurp-to-s3-stage.c)) that `make install` compiles. It links or clones hundreds of thousands of files in seconds, where a bash loop took over 10 minutes. Uploads always come from clones, which are frozen at the moment they're made, so a file that's being written can't upload half-changed. Clones are made in batches of 2,000 and deleted after each batch, so they never hold on to much disk space.
 - **Changed file:** the new copy is uploaded and the previous copy becomes an old version.
 - **Deleted file:** nothing happens in S3. The backup never deletes, so the last copy of a file you removed from the Mac stays in the bucket until you remove it yourself.
 - **Retention:** old versions are kept for `RETENTION_DAYS` (365 by default). Each file also keeps at most `MAX_VERSIONS_PER_FILE` old versions (30 by default), so files that change every hour, like app databases, don't pile up 8,760 copies a year. A file that changes rarely gets the full year.
@@ -117,6 +126,7 @@ The backup user's access key is created by `scripts/setup-credentials.sh` and go
 **The rule:** back up everything you created. Skip only what can be re-downloaded or regenerated, plus useless system churn. Your whole home folder is backed up **except** the patterns in [`excludes.txt`](excludes.txt):
 
 - Package-manager folders (`node_modules`, virtualenvs, `vendor`, language caches)
+- Installed software: `~/Applications`, `pip --user` packages, conda, the Android SDK, JetBrains plugins, and the runtimes and tools apps download for themselves (Laravel Herd's PHP and Node, Zed's language servers, Claude Code's binaries). Homebrew installs to `/opt/homebrew`, outside your home folder, so it's never included.
 - Caches, logs and Trash
 - Build output (Xcode DerivedData, Rust `target/`, `.next`, …)
 - Docker, VM and container images
@@ -138,7 +148,7 @@ A backup can only copy what's actually on your Mac. To save space, cloud service
 
 Make sure you have the disk space first, since everything downloads to your Mac.
 
-If placeholders remain, the backup still does its best. macOS should download each placeholder as the backup reads it. After every full sync, the script counts what's still cloud-only. Those files are **not** in the backup, so it logs a warning, lists them in `~/Library/Application Support/slurp-to-s3/<machine>.cloud-only.txt` and marks the run "partial" in `make status`. There is no notification for this. The Photos previews-only case can't be detected that way, so check that setting yourself.
+If placeholders remain, the backup still does its best. A placeholder can't be cloned, so the backup uploads it through a link to the original instead, and macOS may download it as it's read. Before a full sync, the script counts the cloud-only files on the Mac and lists them in `~/Library/Application Support/slurp-to-s3/<machine>.cloud-only.txt`. After every run that touched any, it logs how they fared: how each was staged, whether it uploaded, and whether it's still cloud-only. The per-file details go to `<machine>.cloud-only-report.txt` in the same folder. A cloud-only file that didn't upload marks the run "partial" in `make status`. There is no notification for this. The Photos previews-only case can't be detected that way, so check that setting yourself.
 
 ## Settings
 
@@ -163,15 +173,17 @@ After changing settings, apply them:
 
 ## Costs
 
-These are rough figures for about 150 GB in us-east-1 or us-east-2:
+Everything is stored in **S3 Intelligent-Tiering**: no minimum storage duration and no retrieval fees, and files you don't touch get cheaper on their own (after 30 days, and again after 90). Rough figures for about 250 GB in 600,000 files, in us-east-1 or us-east-2:
 
 | | Approx. |
 |---|---|
-| Storage, first month (Standard-equivalent) | ~$3.50/mo |
-| Storage after ~3 months (Intelligent-Tiering moves cold files down) | ~$1–2/mo |
+| Storage, first month (Standard-equivalent) | ~$5.75/mo |
+| Storage after ~3 months, once most files have gone cold | ~$2/mo: ~$1 for the data plus ~$0.75 monitoring fee ($0.0025 per 1,000 files over 128 KB) |
 | Daily full sync (file listing requests) | ~$0.15/mo. Quick runs list nothing. |
-| First upload (one PUT request per file) | ~$5 one-time |
+| First upload (one PUT request per file) | ~$3 one-time |
 | Old versions | Depends on how much changes; also tiered |
+
+Glacier Deep Archive would store the data for less (~$0.40/mo) but costs ten times as much per upload (~$30 for the first one), bills every version for at least 180 days, and takes 12–48 hours to restore. For a backup that uploads every hour, Intelligent-Tiering comes out ahead.
 
 Restoring is cheap, but downloading data out of AWS costs about $0.09/GB after the first 100 GB each month. Set `BUDGET_EMAIL` to be told before anything surprises you.
 
