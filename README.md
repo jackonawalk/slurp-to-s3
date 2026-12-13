@@ -160,6 +160,19 @@ After changing settings, apply them:
 - Retention or budget settings: `make deploy`
 - Interval: `make install`
 
+## Slurp account mode
+
+The [Slurp app](https://slurpbackup.com) can connect a Mac to a Slurp account
+instead of your own AWS account. When it does, it writes
+`~/Library/Application Support/slurp-to-s3/account.env` and these scripts use
+it: the bucket, region and folder come from that file, and `config.env`, the
+CloudFormation stack and the long-lived backup key are not needed.
+
+No AWS key is stored in this mode. The AWS CLI runs
+`scripts/account-credentials.sh`, which swaps this Mac's Slurp token (in the
+Keychain) for credentials that last an hour and only reach this Mac's folder.
+Set `SLURP_ACCOUNT=0` to ignore `account.env` and use your own stack.
+
 ## Costs
 
 Everything is stored in **S3 Intelligent-Tiering**: no minimum storage duration and no retrieval fees, and files you don't touch get cheaper on their own (after 30 days, and again after 90). Rough figures for about 250 GB in 600,000 files, in us-east-1 or us-east-2:
