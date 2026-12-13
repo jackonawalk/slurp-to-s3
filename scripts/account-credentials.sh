@@ -41,14 +41,21 @@ for attempt in 1 2 3 4 5 6 7 8 9 10; do
   code="$(printf 'Authorization: Bearer %s\n' "$token" \
     | curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' -X POST \
         -H @- -H 'Accept: application/json' "$ACCOUNT_API_URL/api/computer/credentials")" \
-    || die "Couldn't reach $ACCOUNT_API_URL."
+    || { report_event error credentials.failed "Couldn't reach the Slurp service for credentials." http_status=0
+         die "Couldn't reach $ACCOUNT_API_URL."; }
   case "$code" in
     200) break ;;
-    409) if (( attempt == 10 )); then die "Your Slurp storage is still being set up. Try again in a few minutes."; fi
+    409) if (( attempt == 10 )); then
+           report_event error credentials.failed "Storage still not ready after waiting." http_status=409
+           die "Your Slurp storage is still being set up. Try again in a few minutes."
+         fi
          sleep 30 ;;
+    # A computer that was removed can't report (its token is gone), so 401/403 aren't queued.
     401|403) die "Slurp no longer recognises this Mac. Reconnect it from the Slurp menu." ;;
-    429) die "Too many credential requests. Try again in a minute." ;;
-    *)   die "Slurp returned HTTP $code when asked for credentials." ;;
+    429) report_event warning credentials.failed "Credential requests were rate limited." http_status=429
+         die "Too many credential requests. Try again in a minute." ;;
+    *)   report_event error credentials.failed "The Slurp service refused to give credentials." http_status="$code"
+         die "Slurp returned HTTP $code when asked for credentials." ;;
   esac
 done
 
