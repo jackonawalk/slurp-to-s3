@@ -7,7 +7,11 @@ require_macos
 require_aws_cli
 load_config
 load_state
-have_backup_credentials || die "No backup credentials in Keychain yet. Run 'make credentials' first."
+if account_mode; then
+  have_backup_credentials || die "This Mac isn't connected to a Slurp account. Choose 'Connect to Slurp' in the Slurp menu."
+else
+  have_backup_credentials || die "No backup credentials in Keychain yet. Run 'make credentials' first."
+fi
 
 mkdir -p "$LOG_DIR" "$STATE_DIR" "$(dirname "$AGENT_PLIST")"
 

@@ -5,15 +5,22 @@ source "$(dirname "$0")/lib.sh"
 
 load_config
 echo "$(bold "Machine:")  $BACKUP_NAME"
-if [[ -f "$STATE_FILE" ]]; then
+if account_mode; then
   load_state
   echo "$(bold "Bucket:")   s3://$BUCKET/$BACKUP_NAME/home"
+  if have_backup_credentials; then ok "Connected to a Slurp account ($ACCOUNT_API_URL)"
+  else warn "Slurp account set up, but this Mac's token isn't in the Keychain (reconnect from the Slurp menu)"; fi
 else
-  warn "Not deployed yet (run make deploy)"
-fi
+  if [[ -f "$STATE_FILE" ]]; then
+    load_state
+    echo "$(bold "Bucket:")   s3://$BUCKET/$BACKUP_NAME/home"
+  else
+    warn "Not deployed yet (run make deploy)"
+  fi
 
-if have_backup_credentials; then ok "Backup key present in Keychain ($(keychain_get access-key-id))"
-else warn "No backup key in Keychain (run make credentials)"; fi
+  if have_backup_credentials; then ok "Backup key present in Keychain ($(keychain_get access-key-id))"
+  else warn "No backup key in Keychain (run make credentials)"; fi
+fi
 
 if launchctl print "gui/$(id -u)/$AGENT_LABEL" >/dev/null 2>&1; then
   state="$(launchctl print "gui/$(id -u)/$AGENT_LABEL" | awk -F' = ' '/^\tstate/ {print $2; exit}')"
