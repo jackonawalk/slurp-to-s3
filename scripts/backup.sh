@@ -63,7 +63,7 @@ UPLOAD_COUNT="$STATE_DIR/upload-count"                  # files uploaded by the 
 RECENT_FILES="$STATE_DIR/$BACKUP_NAME.recent-files.json" # the last two uploads, newest first (JSON list)
 UPLOAD_LIST="$STATE_DIR/upload.list"                    # full sync: files the bucket lacks (NUL-separated)
 COMPARE_OUT="$STATE_DIR/compare.txt"                    # full sync: output of the bucket comparison
-STAGE_EVENTS="$STATE_DIR/$BACKUP_NAME.stage-events.txt" # per-file staging failures, and cloud-only files
+STAGE_EVENTS="$STATE_DIR/$BACKUP_NAME.stage-events.txt" # files that couldn't be staged, latest run
 UPLOADED_TXT="$STATE_DIR/$BACKUP_NAME.uploaded.txt"     # every file uploaded by the latest run
 BATCH_FILES=2000                            # files cloned and uploaded at a time
 
@@ -265,9 +265,12 @@ done
 
 # Every file to back up, NUL-separated, into $CHANGED_LIST. Extra arguments are
 # more find tests (the quick run passes -newer). Sets $listed to the count.
+# Cloud-only files (iCloud "Optimize Mac Storage", online-only cloud drives)
+# are skipped: their data isn't on this Mac, and macOS won't download it for a
+# background job.
 list_files() {
   find "$SOURCE" -type d \( "${prune[@]}" \) -prune -o \
-       -type f "$@" ! \( "${file_excl[@]}" \) -print0 \
+       -type f "$@" ! -flags +dataless ! \( "${file_excl[@]}" \) -print0 \
        >"$CHANGED_LIST" 2>"$FIND_ERRORS" || true
   listed=$(tr -cd '\0' <"$CHANGED_LIST" | wc -c | tr -d ' ')
   local errs; errs=$(wc -l <"$FIND_ERRORS" | tr -d ' ')
@@ -279,8 +282,8 @@ list_files() {
 
 # ---- staging: helper/slurp-to-s3-stage.c does the per-file work ----
 # stage <link|clone|size> <list> [start count]: run the helper on a list from
-# list_files. Sets h_done h_failed h_bytes h_end. Per-file events (failures,
-# cloud-only outcomes) are appended to $STAGE_EVENTS.
+# list_files. Sets h_done h_failed h_bytes h_end. Files that couldn't be
+# staged are appended to $STAGE_EVENTS.
 stage() {
   local out events="$STAGE_EVENTS"
   if [[ "$1" == size ]]; then events=/dev/null; fi   # clone reports the same files again
@@ -320,24 +323,15 @@ upload_files() {
   return "$worst"
 }
 
-# Log the files that couldn't be read (they make the run partial), and a
-# one-line count of cloud-only files. Those aren't on this Mac, so they're
-# uploaded only if macOS lets the backup read them; skipping them is normal
-# and doesn't make the run partial.
+# Log the files that couldn't be read; they make the run partial.
 report_staging() {
-  local fails clouds up
+  local fails
   fails=$(grep -c '^FAIL' "$STAGE_EVENTS" || true)
   if (( fails > 0 )); then
     log "$fails file(s) couldn't be read; the next full sync will retry them. First 10 (full list: $STAGE_EVENTS):"
     # One awk, no `| head`: head exiting early would SIGPIPE grep and, under
     # pipefail, abort the whole run (exit 141).
     awk -F'\t' '$1 == "FAIL" && n++ < 10 { print "    " $2 " (" $3 ")" }' "$STAGE_EVENTS"
-  fi
-  clouds=$(grep -c '^CLOUD' "$STAGE_EVENTS" || true)
-  if (( clouds > 0 )); then
-    up=$(awk -F'\t' 'FILENAME == ARGV[1] { u[$0] = 1; next } $1 == "CLOUD" && ($2 in u) { n++ } END { print n + 0 }' \
-      "$UPLOADED_TXT" "$STAGE_EVENTS")
-    log "$clouds cloud-only file(s) (not downloaded on this Mac): $up uploaded, $((clouds - up)) skipped. List: $STAGE_EVENTS"
   fi
 }
 

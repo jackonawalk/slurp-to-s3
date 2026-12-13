@@ -14,13 +14,6 @@
 //   end is 1 when this call reached the end of the list.
 // stderr, one line per event (tab-separated, paths relative to <source>):
 //   FAIL   <path>  <reason>         couldn't stage this file
-//   CLOUD  <path>  <outcome>        a cloud-only (dataless) file was staged
-//
-// Cloud-only files are placeholders iCloud or another file provider has
-// emptied; their data downloads when something reads them. In clone mode such
-// a file is still cloned if macOS allows it, but if the clone would itself be
-// an empty placeholder it is replaced by a symlink, so the upload reads the
-// original (which can trigger the download). Every case is reported.
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -29,10 +22,6 @@
 #include <sys/clonefile.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#ifndef SF_DATALESS
-#define SF_DATALESS 0x40000000
-#endif
 
 static const char *rel_of(const char *path, size_t rootlen) { return path + rootlen + 1; }
 
@@ -85,11 +74,7 @@ int main(int argc, char **argv) {
 
     struct stat st;
     if (lstat(path, &st) != 0) { fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(errno)); failed++; continue; }
-    int dataless = (st.st_flags & SF_DATALESS) != 0;
-
-    // Bytes count only data that's on this Mac: a cloud-only file's size is
-    // all in the cloud, and the backup usually can't read it anyway.
-    if (size_mode) { if (!dataless) bytes += st.st_size; done++; continue; }
+    if (size_mode) { bytes += st.st_size; done++; continue; }
 
     if (snprintf(dst, sizeof dst, "%s/%s", staging, rel) >= (int)sizeof dst) {
       fprintf(stderr, "FAIL\t%s\tpath too long\n", rel); failed++; continue;
@@ -113,36 +98,8 @@ int main(int argc, char **argv) {
     }
 
     // clone mode
-    if (clonefile(path, dst, CLONE_NOFOLLOW) == 0) {
-      struct stat cst;
-      int clone_dataless = lstat(dst, &cst) == 0 && (cst.st_flags & SF_DATALESS);
-      if (!dataless && !clone_dataless) { done++; bytes += st.st_size; continue; }
-      if (!clone_dataless) {   // cloud-only original, but the clone has the data
-        fprintf(stderr, "CLOUD\t%s\tcloned (clone has data)\n", rel);
-        done++; bytes += st.st_size; continue;
-      }
-      unlink(dst);   // a cloud-only clone can't be read; fall back to a link
-      if (symlink(path, dst) == 0) {
-        fprintf(stderr, "CLOUD\t%s\tclone was cloud-only too; linked to original\n", rel);
-        done++;
-      } else {
-        fprintf(stderr, "CLOUD\t%s\tclone was cloud-only too; link failed: %s\n", rel, strerror(errno));
-        fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(errno)); failed++;
-      }
-      continue;
-    }
-    int err = errno;
-    if (dataless) {
-      if (symlink(path, dst) == 0) {
-        fprintf(stderr, "CLOUD\t%s\tclone failed (%s); linked to original\n", rel, strerror(err));
-        done++;
-      } else {
-        fprintf(stderr, "CLOUD\t%s\tclone failed (%s); link failed: %s\n", rel, strerror(err), strerror(errno));
-        fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(err)); failed++;
-      }
-      continue;
-    }
-    fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(err));   // vanished, unreadable, ...
+    if (clonefile(path, dst, CLONE_NOFOLLOW) == 0) { done++; bytes += st.st_size; continue; }
+    fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(errno));   // vanished, unreadable, ...
     failed++;
   }
   if (n <= 0) end = 1;

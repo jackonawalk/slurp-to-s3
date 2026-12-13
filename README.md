@@ -150,7 +150,7 @@ A backup can only copy what's actually on your Mac. To save space, cloud service
 
 Make sure you have the disk space first, since everything downloads to your Mac.
 
-If placeholders remain, they're skipped. macOS doesn't let a background job download them, so the backup can't read them. Skipping them is normal: the run still counts as complete, and the log has one line saying how many were skipped. The Photos previews-only case can't be detected at all, so check that setting yourself.
+If placeholders remain, they're skipped: the file search leaves out any file whose data isn't on the Mac, because macOS won't download it for a background job. A run that skips them still counts as complete. The Photos previews-only case can't be detected at all, so check that setting yourself.
 
 ## Settings
 
