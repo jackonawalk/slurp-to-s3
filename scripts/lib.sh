@@ -15,17 +15,18 @@ EXCLUDES_DIR="$REPO_DIR/excludes"   # every *.txt in it, one file per kind of ex
 # SLURP_LOG_DIR / SLURP_STATE_DIR are for testing only.
 LOG_DIR="${SLURP_LOG_DIR:-$HOME/Library/Logs/slurp-to-s3}"
 STATE_DIR="${SLURP_STATE_DIR:-$HOME/Library/Application Support/slurp-to-s3}"
-STATUS_FILE="$STATE_DIR/status.json"     # written by backup.sh, read by the menu bar app
+STATUS_FILE="$STATE_DIR/status.json"     # written by backup.sh, read by the Slurp app's menu bar item
 LAUNCHER_SRC="$REPO_DIR/launcher/slurp-to-s3-backup.c"
 LAUNCHER_BIN="$STATE_DIR/slurp-to-s3-backup"
 AGENT_LABEL="com.slurp-to-s3.backup"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 STAGE_SRC="$REPO_DIR/helper/slurp-to-s3-stage.c"
 STAGE_BIN="$HOME/Library/Application Support/slurp-to-s3/slurp-to-s3-stage"
-MENU_SRC="$REPO_DIR/menubar/SlurpMenu.swift"
-MENU_BIN="$STATE_DIR/slurp-to-s3-menu"
-MENU_LABEL="com.slurp-to-s3.menu"
-MENU_PLIST="$HOME/Library/LaunchAgents/$MENU_LABEL.plist"
+# The menu bar item moved to the Slurp app. These are only used to remove the
+# copy that older versions of this repo installed.
+OLD_MENU_BIN="$STATE_DIR/slurp-to-s3-menu"
+OLD_MENU_LABEL="com.slurp-to-s3.menu"
+OLD_MENU_PLIST="$HOME/Library/LaunchAgents/$OLD_MENU_LABEL.plist"
 MIN_AWS_CLI="2.32.0"
 
 # ---------- output ----------
@@ -174,4 +175,11 @@ build_stage_helper() {
   mv -f "$STAGE_BIN.new" "$STAGE_BIN"
   printf '%s\n' "$id" >"$STAGE_BIN.build-id"
   ok "Built staging helper: $STAGE_BIN"
+}
+
+# Remove the menu bar item that older versions installed. Returns 0 if one was there.
+remove_old_menubar() {
+  [[ -e "$OLD_MENU_PLIST" || -e "$OLD_MENU_BIN" ]] || return 1
+  launchctl bootout "gui/$(id -u)/$OLD_MENU_LABEL" 2>/dev/null || true
+  rm -f "$OLD_MENU_PLIST" "$OLD_MENU_BIN"
 }
