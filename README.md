@@ -173,6 +173,10 @@ No AWS key is stored in this mode. The AWS CLI runs
 Keychain) for credentials that last an hour and only reach this Mac's folder.
 Set `SLURP_ACCOUNT=0` to ignore `account.env` and use your own stack.
 
+`SLURP_VARIANT=dev` runs a second, separate setup beside the normal one, with
+its own state folder (`slurp-to-s3-dev`), logs, Keychain entries and agent
+label. The Slurp app's development build uses it.
+
 ## Costs
 
 Everything is stored in **S3 Intelligent-Tiering**: no minimum storage duration and no retrieval fees, and files you don't touch get cheaper on their own (after 30 days, and again after 90). Rough figures for about 250 GB in 600,000 files, in us-east-1 or us-east-2:

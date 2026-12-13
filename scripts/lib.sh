@@ -12,13 +12,21 @@ CONFIG_FILE="${SLURP_CONFIG:-$REPO_DIR/config.env}"
 STATE_FILE="$REPO_DIR/.stack-outputs.env"
 TEMPLATE_FILE="$REPO_DIR/infra/template.yaml"
 EXCLUDES_DIR="$REPO_DIR/excludes"   # every *.txt in it, one file per kind of exclusion
+# SLURP_VARIANT (for example "dev") runs a second setup beside the normal one:
+# its own state, logs, Keychain entries and agent, so the two never mix. The
+# Slurp app's development build uses it.
+VARIANT="${SLURP_VARIANT:-}"
+if ! [[ "$VARIANT" =~ ^[a-z]{0,12}$ ]]; then
+  printf '✗ SLURP_VARIANT must be up to 12 lowercase letters (got "%s").\n' "$VARIANT" >&2
+  exit 1
+fi
 # SLURP_LOG_DIR / SLURP_STATE_DIR are for testing only.
-LOG_DIR="${SLURP_LOG_DIR:-$HOME/Library/Logs/slurp-to-s3}"
-STATE_DIR="${SLURP_STATE_DIR:-$HOME/Library/Application Support/slurp-to-s3}"
+LOG_DIR="${SLURP_LOG_DIR:-$HOME/Library/Logs/slurp-to-s3${VARIANT:+-$VARIANT}}"
+STATE_DIR="${SLURP_STATE_DIR:-$HOME/Library/Application Support/slurp-to-s3${VARIANT:+-$VARIANT}}"
 STATUS_FILE="$STATE_DIR/status.json"     # written by backup.sh, read by the Slurp app's menu bar item
 LAUNCHER_SRC="$REPO_DIR/launcher/slurp-to-s3-backup.c"
 LAUNCHER_BIN="$STATE_DIR/slurp-to-s3-backup"
-AGENT_LABEL="com.slurp-to-s3.backup"
+AGENT_LABEL="com.slurp-to-s3.backup${VARIANT:+.$VARIANT}"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 STAGE_SRC="$REPO_DIR/helper/slurp-to-s3-stage.c"
 STAGE_BIN="$HOME/Library/Application Support/slurp-to-s3/slurp-to-s3-stage"
@@ -35,7 +43,7 @@ MIN_AWS_CLI="2.32.0"
 # needed. SLURP_ACCOUNT=0 ignores the file.
 ACCOUNT_FILE="${SLURP_ACCOUNT_FILE:-$STATE_DIR/account.env}"
 # SLURP_ACCOUNT_KEYCHAIN is for testing only.
-ACCOUNT_KEYCHAIN_SERVICE="${SLURP_ACCOUNT_KEYCHAIN:-com.slurpbackup.Slurp}"
+ACCOUNT_KEYCHAIN_SERVICE="${SLURP_ACCOUNT_KEYCHAIN:-com.slurpbackup.Slurp${VARIANT:+.$VARIANT}}"
 ACCOUNT_CREDENTIALS_HELPER="$REPO_DIR/scripts/account-credentials.sh"
 
 # ---------- output ----------
