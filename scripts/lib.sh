@@ -45,6 +45,9 @@ ACCOUNT_FILE="${SLURP_ACCOUNT_FILE:-$STATE_DIR/account.env}"
 # SLURP_ACCOUNT_KEYCHAIN is for testing only.
 ACCOUNT_KEYCHAIN_SERVICE="${SLURP_ACCOUNT_KEYCHAIN:-com.slurpbackup.Slurp${VARIANT:+.$VARIANT}}"
 ACCOUNT_CREDENTIALS_HELPER="$REPO_DIR/scripts/account-credentials.sh"
+# Reports queued for the Slurp service (Slurp account mode only; see report_event).
+REPORT_QUEUE="$STATE_DIR/report-queue.jsonl"
+REPORT_QUEUE_MAX=500
 
 # ---------- output ----------
 if [[ -t 1 ]]; then
@@ -228,6 +231,101 @@ use_restore_credentials() {
     require_admin_login
     export AWS_PROFILE="$ADMIN_PROFILE" AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
   fi
+}
+
+# This copy's version: the commit the Slurp app bundled (VERSION), or git's.
+cli_version() {
+  if [[ -f "$REPO_DIR/VERSION" ]]; then
+    cut -c1-12 "$REPO_DIR/VERSION"
+  elif [[ -e "$REPO_DIR/.git" ]] && xcode-select -p >/dev/null 2>&1; then
+    # Only with the developer tools: otherwise the `git` stub pops up an install dialog.
+    git -C "$REPO_DIR" describe --always --dirty 2>/dev/null || echo unknown
+  else
+    echo unknown
+  fi
+}
+
+# ---------- reports to the Slurp service ----------
+# In Slurp account mode, runs report what happened (a summary of each run,
+# warnings and errors) so problems can be spotted and fixed. Reports never
+# include file names or paths: callers pass fixed wording and counts only.
+# SLURP_REPORTING=0 turns this off. See README → "What Slurp reports".
+reporting_enabled() { account_mode && [[ "${SLURP_REPORTING:-1}" != 0 && -z "${DRYRUN:-}" ]]; }
+
+json_string() {
+  local s="$1"
+  s="${s//\\/\\\\}"; s="${s//\"/\\\"}"
+  s="${s//$'\n'/ }"; s="${s//$'\r'/ }"; s="${s//$'\t'/ }"
+  printf '"%s"' "$(printf '%s' "$s" | tr -d '\000-\037')"
+}
+
+# report_event <info|warning|error> <event.name> <message> [key=value ...]
+# Queues one report; nothing is sent until send_reports. Never fails the caller.
+report_event() {
+  reporting_enabled || return 0
+  local level="$1" event="$2" message="$3" data="" pair key value
+  shift 3
+  [[ "$event" =~ ^[a-z][a-z0-9_.]{0,63}$ ]] || return 0
+  for pair in "$@"; do
+    key="${pair%%=*}"; value="${pair#*=}"
+    [[ "$key" =~ ^[a-z][a-z0-9_]{0,63}$ ]] || continue
+    if [[ "$value" =~ ^-?[0-9]{1,15}$ || "$value" == true || "$value" == false ]]; then
+      data+="${data:+,}\"$key\":$value"
+    else
+      data+="${data:+,}\"$key\":$(json_string "${value:0:500}")"
+    fi
+  done
+  {
+    mkdir -p "$STATE_DIR"
+    printf '{"time":%d,"level":%s,"event":%s,"message":%s,"data":{%s}}\n' \
+      "$(date +%s)" "$(json_string "$level")" "$(json_string "$event")" "$(json_string "${message:0:1000}")" "$data" \
+      >>"$REPORT_QUEUE"
+    if (( $(wc -l <"$REPORT_QUEUE") > REPORT_QUEUE_MAX )); then
+      tail -n "$REPORT_QUEUE_MAX" "$REPORT_QUEUE" >"$REPORT_QUEUE.tmp" && mv -f "$REPORT_QUEUE.tmp" "$REPORT_QUEUE"
+    fi
+  } 2>/dev/null || true
+}
+
+# Sends queued reports, 50 at a time. Reports the service didn't take stay
+# queued for the next run, so a Mac that's offline reports later. Best effort:
+# never fails the caller, and gives up after a few slow requests.
+send_reports() {
+  reporting_enabled || return 0
+  [[ -s "$REPORT_QUEUE" ]] || return 0
+  local token batch body code sent=0
+  token="$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a computer-token -w 2>/dev/null)" || return 0
+  batch="$(mktemp)"; body="$(mktemp)"
+  while [[ -s "$REPORT_QUEUE" ]] && (( sent < 10 )); do
+    head -n 50 "$REPORT_QUEUE" >"$batch"
+    { printf '{"cli_version":%s,"events":[' "$(json_string "$(cli_version)")"
+      paste -sd, "$batch"
+      printf ']}'; } >"$body"
+    # The token goes to curl on stdin, so it never appears in a process's arguments.
+    code="$(printf 'Authorization: Bearer %s\n' "$token" \
+      | curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST -H @- \
+          -H 'Content-Type: application/json' -H 'Accept: application/json' \
+          --data-binary "@$body" "$ACCOUNT_API_URL/api/computer/events" 2>/dev/null)" || code=000
+    case "$code" in
+      2??|422) ;;   # sent, or refused as malformed: either way don't send this batch again
+      *) break ;;   # offline, signed out or rate limited: try again next run
+    esac
+    tail -n +51 "$REPORT_QUEUE" >"$REPORT_QUEUE.tmp" && mv -f "$REPORT_QUEUE.tmp" "$REPORT_QUEUE"
+    sent=$((sent + 1))
+  done
+  rm -f "$batch" "$body"
+  return 0
+}
+
+# Removes anything shaped like a credential from text on stdin. The Slurp
+# service applies the same rules to support logs as a second line of defence.
+redact_credentials() {
+  /usr/bin/perl -pe '
+    s/(\bauthorization\b["\x27]?\s*[:=]\s*).*/$1\[redacted\]/i;
+    s/(\b(?:x-amz-security-token|aws_session_token|aws_secret_access_key|sessiontoken|secretaccesskey|session_token|secret_access_key)\b["\x27]?\s*[:=]\s*b?["\x27]?)[^\s"\x27,}]+/$1\[redacted\]/ig;
+    s/IQoJb3JpZ2lu[A-Za-z0-9\/+=%]+/\[redacted\]/g;
+    s/\bBearer\s+\S+/Bearer \[redacted\]/ig;
+    s/\b\d+\|[A-Za-z0-9]{40,}\b/\[redacted\]/g;
+  '
 }
 
 remote_root() { printf 's3://%s/%s/home' "$BUCKET" "$1"; }

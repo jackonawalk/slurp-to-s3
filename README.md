@@ -173,6 +173,28 @@ No AWS key is stored in this mode. The AWS CLI runs
 Keychain) for credentials that last an hour and only reach this Mac's folder.
 Set `SLURP_ACCOUNT=0` to ignore `account.env` and use your own stack.
 
+### What Slurp reports
+
+In Slurp account mode only, each backup run reports what happened to the Slurp
+service, so problems can be spotted and fixed. Reports are queued in
+`report-queue.jsonl` in the state folder and sent when a run ends (or by a
+later run, if this Mac was offline). They contain:
+
+- a summary of each run: whether it worked, the mode, counts of files found,
+  uploaded, skipped and failed, the bytes to upload and how long it took
+- warnings: Full Disk Access missing (which of Desktop, Documents and Downloads),
+  paths that couldn't be listed (a count), failed uploads (a count and the AWS
+  error codes)
+- errors: a run that stopped unexpectedly (the line and command in
+  `backup.sh`), or credentials the service wouldn't give
+
+**Reports never include file names or paths.** Set `SLURP_REPORTING=0` to stop
+them.
+
+Your full log is only sent if you choose "Send Log to Slurp Support…" in the
+Slurp menu (`scripts/send-support-log.sh`). That sends the last 3 days of log,
+which do include file names, after removing anything shaped like a credential.
+
 `SLURP_VARIANT=dev` runs a second, separate setup beside the normal one, with
 its own state folder (`slurp-to-s3-dev`), logs, Keychain entries and agent
 label. The Slurp app's development build uses it.

@@ -34,7 +34,10 @@ log() { printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 # Any command that fails unexpectedly is logged with its line number before
 # `set -e` stops the script; the EXIT trap below then records the abort.
 set -E
-trap 'log "ERROR: line $LINENO: \`$BASH_COMMAND\` exited $?"' ERR
+last_err_rc=0; last_err_line=0; last_err_cmd=""
+# The line and command (as written in this script, so no file names) are also
+# kept for the report if the run then aborts.
+trap 'last_err_rc=$?; last_err_line=$LINENO; last_err_cmd=$BASH_COMMAND; log "ERROR: line $last_err_line: \`$last_err_cmd\` exited $last_err_rc"' ERR
 
 if [[ "${SLURP_DEBUG:-0}" != 0 ]]; then
   PS4='+ ${BASH_SOURCE##*/}:${LINENO}: '
@@ -65,6 +68,7 @@ UPLOAD_LIST="$STATE_DIR/upload.list"                    # full sync: files the b
 COMPARE_OUT="$STATE_DIR/compare.txt"                    # full sync: output of the bucket comparison
 STAGE_EVENTS="$STATE_DIR/$BACKUP_NAME.stage-events.txt" # files that couldn't be staged, latest run
 UPLOADED_TXT="$STATE_DIR/$BACKUP_NAME.uploaded.txt"     # every file uploaded by the latest run
+UPLOAD_FAILURES="$STATE_DIR/upload-failures.txt"        # why uploads failed this run, one reason per failure (no paths)
 BATCH_FILES=2000                            # files cloned and uploaded at a time
 
 clear_staging() {
@@ -111,7 +115,7 @@ track_upload() {
   SLURP_PREV_FILES="$(recent_files)" \
   awk -v status="$STATUS_FILE" -v head="$(status_head)" -v tail="$(status_tail)" -v countfile="$UPLOAD_COUNT" \
       -v staging="$STAGING/" -v recentfile="$RECENT_FILES" -v uploadedfile="$UPLOADED_TXT" \
-      -v base="${up_done:-0}" -v grand="${up_total:-0}" '
+      -v base="${up_done:-0}" -v grand="${up_total:-0}" -v failfile="$UPLOAD_FAILURES" '
     function bytes(s,   n, u) {
       n = s + 0; u = s; sub(/^[0-9.]+ */, "", u)
       if (u ~ /^KiB/) n *= 1024; else if (u ~ /^MiB/) n *= 1048576
@@ -153,12 +157,18 @@ track_upload() {
       write(0); next
     }
     /^[[:space:]]*$/ { next }
+    /^upload failed: / {   # keep just the reason, for the report: the AWS error code, or "connection"
+      r = "other"
+      if ((i = index($0, "An error occurred (")) > 0) { r = substr($0, i + 19); r = substr(r, 1, index(r, ")") - 1) }
+      else if ($0 ~ /Could not connect|Connection was closed|Read timeout|EndpointConnectionError/) r = "connection"
+      gsub(/[^A-Za-z0-9_]/, "", r); print r >> failfile
+    }
     {   # log errors with paths relative to the home folder, not the staging folder
       line = $0
       while ((i = index(line, staging)) > 0) line = substr(line, 1, i - 1) substr(line, i + length(staging))
       print line; fflush()
     }
-    END { write(1); print up + 0 > countfile; close(uploadedfile) }
+    END { write(1); print up + 0 > countfile; close(uploadedfile); close(failfile) }
   '
 }
 
@@ -173,14 +183,23 @@ on_exit() {
     # Stopped on purpose or by a shutdown: not an error, no notification.
     log "Backup interrupted (stopped, or the Mac shut down). The next run picks up where this one left off."
     if [[ -n "$have_lock" && -z "${DRYRUN:-}" ]]; then record_run interrupted "${mode:-unknown}" "${files_uploaded:-0}" "-" 2>/dev/null || true; fi
+    if [[ -n "$have_lock" ]]; then
+      report_event info backup.interrupted "Backup interrupted (stopped, or the Mac shut down)." \
+        mode="${mode:-unknown}" files_uploaded="${files_uploaded:-0}"
+    fi
   elif [[ -z "$finished" && $rc -ne 0 ]]; then
     log "Backup ABORTED unexpectedly (exit $rc); see the ERROR line above. Re-run with SLURP_DEBUG=1 for a full trace."
+    report_event error backup.aborted "The backup script stopped unexpectedly." \
+      exit_code="$rc" mode="${mode:-unknown}" line="${last_err_line:-0}" command="${last_err_cmd:-}" command_exit="${last_err_rc:-0}"
     { printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "failed" "$rc" "-" "${mode:-unknown}" \
         >"$LAST_RUN_FILE"; } 2>/dev/null || true
     notify "slurp-to-s3 backup failed" "The backup script stopped unexpectedly. See $LOG_FILE"
     if [[ -n "$have_lock" && -z "${DRYRUN:-}" ]]; then record_run failed "${mode:-unknown}" "${files_uploaded:-0}" "-" 2>/dev/null || true; fi
   fi
   if [[ -n "$have_lock" ]]; then write_status '"phase":"idle"' 2>/dev/null || true; fi
+  # Send what this run (and any earlier offline runs) reported. Not when
+  # interrupted, which may be a shutdown: the next run sends it instead.
+  if [[ -n "$have_lock" && -z "$interrupted" ]]; then send_reports 2>/dev/null || true; fi
 }
 trap on_exit EXIT
 trap 'interrupted=1; exit 143' TERM INT HUP
@@ -208,6 +227,8 @@ for d in Desktop Documents Downloads; do
 done
 if [[ -n "$fda_missing" ]]; then
   log "WARNING: no permission to read:$fda_missing. Grant Full Disk Access (see README)."
+  report_event warning access.full_disk_missing "Full Disk Access isn't granted, so some folders can't be read." \
+    folders="${fda_missing//\~\//}"
   notify "slurp-to-s3" "Can't read$fda_missing. Grant Full Disk Access (see README)."
 fi
 
@@ -233,12 +254,7 @@ upload_args=(--storage-class INTELLIGENT_TIERING)
 [[ "${SLURP_DEBUG:-0}" == 2 ]] && upload_args+=(--debug)
 
 # ---- one context line per run: answers "what was it running with?" ----
-version=unknown
-# Only call git if the developer tools are installed; otherwise the `git` stub
-# would pop up an install dialog every hour.
-if [[ -d "$REPO_DIR/.git" ]] && xcode-select -p >/dev/null 2>&1; then
-  version="$(git -C "$REPO_DIR" describe --always --dirty 2>/dev/null || echo unknown)"
-fi
+version="$(cli_version)"
 log "Run started: slurp-to-s3 $version | $(aws --version 2>&1 | cut -d' ' -f1) | by $launched_by (pid $$) |" \
     "$SOURCE -> $dest | full sync every ${FULL_SYNC_HOURS}h | ${#patterns[@]} excludes"
 
@@ -277,6 +293,7 @@ list_files() {
   if (( errs > 0 )); then
     log "WARNING: $errs path(s) couldn't be read while listing files; they are skipped until access is fixed. First 5 (full list: $FIND_ERRORS):"
     head -5 "$FIND_ERRORS" | sed 's/^/    /'
+    report_event warning listing.unreadable "Some paths couldn't be read while listing files." count="$errs"
   fi
 }
 
@@ -344,8 +361,9 @@ elif [[ ! -f "$CHANGE_STAMP" || ! -f "$FULL_STAMP" ]]; then mode=full; why="firs
 elif [[ -n "$(find "$FULL_STAMP" -mmin +$(( FULL_SYNC_HOURS * 60 )))" ]]; then mode=full; why="scheduled every ${FULL_SYNC_HOURS}h"
 fi
 
-rc=0; files_uploaded=0; stage_failed=0
+rc=0; files_uploaded=0; stage_failed=0; up_total=0
 : >"$STAGE_EVENTS"
+: >"$UPLOAD_FAILURES"
 if [[ "$mode" == quick ]]; then
   list_files -newer "$CHANGE_STAMP"
   if (( listed > QUICK_MAX_FILES )); then
@@ -445,6 +463,24 @@ if [[ "$status" != "failed" ]]; then
 fi
 printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$status" "$rc" "$duration" "$mode" >"$LAST_RUN_FILE"
 record_run "$status" "$mode" "${files_uploaded:-0}" "$duration"
+
+# ---- report the run: counts and fixed wording only, never file names ----
+failed_uploads=$(wc -l <"$UPLOAD_FAILURES" | tr -d ' ')
+skipped_by_aws=$( { grep -c '^warning: Skipping file' "$COMPARE_OUT" 2>/dev/null || true; } | tail -1)
+case $status in
+  ok)      report_level=info ;;
+  partial) report_level=warning ;;
+  *)       report_level=error ;;
+esac
+report_event "$report_level" backup.finished "Backup ($mode) $status." \
+  status="$status" mode="$mode" reason="$why" exit_code="$rc" resumed="$resuming" \
+  files_found="${listed:-0}" files_uploaded="${files_uploaded:-0}" bytes_to_upload="${up_total:-0}" \
+  duration_seconds="$secs" failed_uploads="$failed_uploads" unreadable_files="$stage_failed" \
+  skipped_by_aws="${skipped_by_aws:-0}"
+if (( failed_uploads > 0 )); then
+  report_event warning upload.failures "Some files failed to upload." count="$failed_uploads" \
+    reasons="$(sort "$UPLOAD_FAILURES" | uniq -c | awk '{ printf "%s%s:%s", (NR > 1 ? "," : ""), $2, $1 }')"
+fi
 
 # Keep 30 days of logs.
 find "$LOG_DIR" \( -name 'backup-*.log' -o -name 'dryrun-*.txt' \) -mtime +30 -delete 2>/dev/null || true
