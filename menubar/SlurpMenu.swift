@@ -130,9 +130,14 @@ final class App: NSObject, NSApplicationDelegate {
   }
 
   // A file row: just the name; hover shows the full path, click shows it in Finder.
-  func fileRow(_ label: String, _ rel: String) {
+  // The icon says its state: uploading now, or uploaded.
+  func fileRow(uploading: Bool, _ rel: String) {
     let name = (rel as NSString).lastPathComponent
-    let i = NSMenuItem(title: fit("\(label): \(name)", maxMenuWidth() - 40), action: #selector(reveal(_:)), keyEquivalent: "")
+    let i = NSMenuItem(title: fit(name, maxMenuWidth() - 60), action: #selector(reveal(_:)), keyEquivalent: "")
+    i.image = NSImage(systemSymbolName: uploading ? "arrow.triangle.2.circlepath" : "checkmark.circle",
+                      accessibilityDescription: uploading ? "Uploading" : "Uploaded")
+    // macOS 27+ hides menu item images unless asked to show them.
+    if #available(macOS 27, *) { i.preferredImageVisibility = .visible }
     i.target = self
     i.representedObject = home + "/" + rel
     i.toolTip = "~/" + rel
@@ -206,10 +211,10 @@ final class App: NSObject, NSApplicationDelegate {
     // or the last two finished when nothing is uploading.
     let finished = s["files"] as? [String] ?? []
     if let c = running && phase == "uploading" ? fileInProgress(pid_t(num(s["pid"]))) : nil {
-      fileRow("Uploading", c)
-      if let f = finished.first { fileRow("Uploaded", f) }
+      fileRow(uploading: true, c)
+      if let f = finished.first { fileRow(uploading: false, f) }
     } else {
-      for f in finished.prefix(2) { fileRow("Uploaded", f) }
+      for f in finished.prefix(2) { fileRow(uploading: false, f) }
     }
 
     if !running {

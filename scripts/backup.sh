@@ -43,7 +43,7 @@ fi
 
 load_config
 load_state
-[[ -x "$STAGE_BIN" ]] || die "Staging helper not found ($STAGE_BIN). Run 'make install'."
+build_stage_helper >/dev/null   # rebuilt only if helper/slurp-to-s3-stage.c changed
 
 LAST_RUN_FILE="$STATE_DIR/$BACKUP_NAME.last-run"
 LOCK_FILE="$LOG_DIR/backup.lock"

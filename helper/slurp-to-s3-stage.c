@@ -87,7 +87,9 @@ int main(int argc, char **argv) {
     if (lstat(path, &st) != 0) { fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(errno)); failed++; continue; }
     int dataless = (st.st_flags & SF_DATALESS) != 0;
 
-    if (size_mode) { bytes += st.st_size; done++; continue; }
+    // Bytes count only data that's on this Mac: a cloud-only file's size is
+    // all in the cloud, and the backup usually can't read it anyway.
+    if (size_mode) { if (!dataless) bytes += st.st_size; done++; continue; }
 
     if (snprintf(dst, sizeof dst, "%s/%s", staging, rel) >= (int)sizeof dst) {
       fprintf(stderr, "FAIL\t%s\tpath too long\n", rel); failed++; continue;
@@ -122,7 +124,7 @@ int main(int argc, char **argv) {
       unlink(dst);   // a cloud-only clone can't be read; fall back to a link
       if (symlink(path, dst) == 0) {
         fprintf(stderr, "CLOUD\t%s\tclone was cloud-only too; linked to original\n", rel);
-        done++; bytes += st.st_size;
+        done++;
       } else {
         fprintf(stderr, "CLOUD\t%s\tclone was cloud-only too; link failed: %s\n", rel, strerror(errno));
         fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(errno)); failed++;
@@ -133,7 +135,7 @@ int main(int argc, char **argv) {
     if (dataless) {
       if (symlink(path, dst) == 0) {
         fprintf(stderr, "CLOUD\t%s\tclone failed (%s); linked to original\n", rel, strerror(err));
-        done++; bytes += st.st_size;
+        done++;
       } else {
         fprintf(stderr, "CLOUD\t%s\tclone failed (%s); link failed: %s\n", rel, strerror(err), strerror(errno));
         fprintf(stderr, "FAIL\t%s\t%s\n", rel, strerror(err)); failed++;

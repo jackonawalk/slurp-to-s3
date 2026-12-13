@@ -22,3 +22,5 @@ Library/Containers/com.apple.AMPArtworkAgent/*
 Library/Application Support/*/logs/*
 # Data private to macOS background services (compiled ML models and the like).
 Library/Daemon Containers/*
+# Widget snapshots and icons (some names contain control bytes S3 can't bulk-delete).
+Library/Group Containers/group.com.apple.chronod/*
