@@ -47,7 +47,9 @@ launchctl bootout "gui/$(id -u)/$AGENT_LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$AGENT_PLIST"
 ok "Installed launchd agent $(bold "$AGENT_LABEL"): runs every $BACKUP_INTERVAL_MINUTES min"
 ok "Logs: $LOG_DIR"
-"$REPO_DIR/scripts/install-menubar.sh"
+if remove_old_menubar; then
+  ok "Removed the old menu bar item. The menu bar now comes with the Slurp app."
+fi
 
 cat <<EOF
 

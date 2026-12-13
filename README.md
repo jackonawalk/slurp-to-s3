@@ -55,24 +55,11 @@ Run `make status` afterwards. If access is still missing, it shows a warning.
 | `make restore path=Documents/taxes` | Restores the latest copy of a file or folder |
 | `make restore path=Documents/taxes at="2026-11-30 14:00"` | Restores a file or folder as it was at that time, including files deleted since |
 | `make versions path=Documents/notes.txt` | Lists every saved version of a file |
-| `make menubar` | Rebuilds and restarts the menu bar item |
 | `make help` | Lists all commands |
 
 ### Menu bar
 
-`make install` also adds a small icon to the menu bar. Its menu starts with one status line:
-
-| Status | Icon | Meaning |
-|---|---|---|
-| `Slurp: next backup in 42 minutes` | checkmark | The last backup finished |
-| `Slurp: finding files…`, `preparing…`, `uploading…` | arrow | A backup is running; uploads show a progress bar with data uploaded and speed |
-| `Slurp: resuming…` | arrow | A backup is picking up after one that failed or was interrupted |
-| `Slurp: interrupted` | pause | The last backup was stopped or the Mac shut down mid-run; the next one resumes it |
-| `Slurp: error` | warning | The last backup failed; see the log |
-
-Below it are two files: the one uploading right now and the last one finished (or the last two finished when nothing is uploading). Each shows just the file name, with a sync icon while it's uploading or a check mark once it's done: hover for the full path, click to show it in Finder. Then come the time of the last backup, **Back Up Now** (or **Cancel Backup** while one is running) and Show Log. Back Up Now starts the scheduled job right away, through launchd, so it runs with the same Full Disk Access as the hourly run. Cancel stops it the way a shutdown would: the run is marked interrupted, and the next one picks up where it left off. To find the file in progress, the menu bar item asks macOS which file the backup's `aws` process has open; the AWS CLI only reports a file once it's done.
-
-It only reads `~/Library/Application Support/slurp-to-s3/status.json`, which each backup writes, and needs no special access. Choose **Quit** to hide it until your next login, or run `make menubar` to start it again.
+The menu bar item now lives in the Slurp Mac app, not in this repo. This repo is only the command-line tool. Each backup still writes its progress to `~/Library/Application Support/slurp-to-s3/status.json`, which is what the app reads. If an older version of this repo installed a menu bar item, `make install` removes it.
 
 Restores **never overwrite your files**. They go to `~/Restore/<timestamp>/` unless you pass `to=/some/folder`. Paths are relative to your home folder.
 
@@ -243,4 +230,6 @@ CI runs the same checks on every pull request. The scripts target the bash 3.2 t
 
 ## License
 
-MIT
+[PolyForm Noncommercial 1.0.0](LICENSE). You can read, run and change this code for personal use and other non-commercial purposes. Commercial use needs permission from Jack Sellwood.
+
+Versions released before this change were MIT-licensed, and those copies stay MIT.

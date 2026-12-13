@@ -74,7 +74,7 @@ clear_staging() {
   rm -rf "$STAGING"
 }
 
-# ---- status for the menu bar app (menubar/SlurpMenu.swift) ----
+# ---- status for the Slurp app's menu bar item (it only reads this file) ----
 # status.json holds the current phase, the last two files uploaded, the last
 # run and the schedule. File names are JSON-escaped by track_upload, which
 # keeps them in $RECENT_FILES; everything else is numbers and fixed words.
