@@ -173,6 +173,18 @@ No AWS key is stored in this mode. The AWS CLI runs
 Keychain) for credentials that last an hour and only reach this Mac's folder.
 Set `SLURP_ACCOUNT=0` to ignore `account.env` and use your own stack.
 
+The app runs these scripts from inside itself, so its users need neither the
+AWS CLI nor a compiler. It sets three variables, which also work without it:
+
+| Variable | What it does |
+|---|---|
+| `SLURP_AWS_CLI` | Path to the `aws` program to use instead of the one on `PATH`. `scripts/install-aws-cli.sh [folder]` downloads Amazon's AWS CLI for the current user, with no admin password. It checks a pinned version, its checksum and Amazon's notarized signature, then prints the path. |
+| `SLURP_STAGE_BIN` | A prebuilt staging helper, so `helper/slurp-to-s3-stage.c` isn't compiled. |
+| `SLURP_VARIANT` | A second, separate setup beside the normal one (the app's development build). |
+
+A backup that finds its destination changed, for example after connecting to
+an account, runs a full sync there instead of a quick one.
+
 ### What Slurp reports
 
 In Slurp account mode only, each backup run reports what happened to the Slurp

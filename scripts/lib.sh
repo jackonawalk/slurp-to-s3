@@ -29,13 +29,25 @@ LAUNCHER_BIN="$STATE_DIR/slurp-to-s3-backup"
 AGENT_LABEL="com.slurp-to-s3.backup${VARIANT:+.$VARIANT}"
 AGENT_PLIST="$HOME/Library/LaunchAgents/$AGENT_LABEL.plist"
 STAGE_SRC="$REPO_DIR/helper/slurp-to-s3-stage.c"
-STAGE_BIN="$HOME/Library/Application Support/slurp-to-s3/slurp-to-s3-stage"
+# SLURP_STAGE_BIN: a prebuilt staging helper to use instead of compiling one
+# (the Slurp app ships it signed inside the app).
+STAGE_BIN="${SLURP_STAGE_BIN:-$HOME/Library/Application Support/slurp-to-s3/slurp-to-s3-stage}"
 # The menu bar item moved to the Slurp app. These are only used to remove the
 # copy that older versions of this repo installed.
 OLD_MENU_BIN="$STATE_DIR/slurp-to-s3-menu"
 OLD_MENU_LABEL="com.slurp-to-s3.menu"
 OLD_MENU_PLIST="$HOME/Library/LaunchAgents/$OLD_MENU_LABEL.plist"
 MIN_AWS_CLI="2.32.0"
+# SLURP_AWS_CLI: an AWS CLI to use instead of the one on PATH. The Slurp app
+# downloads its own copy with scripts/install-aws-cli.sh and points this at it.
+if [[ -n "${SLURP_AWS_CLI:-}" ]]; then
+  if [[ "$(basename "$SLURP_AWS_CLI")" != aws || ! -x "$SLURP_AWS_CLI" ]]; then
+    printf '✗ SLURP_AWS_CLI must point to an aws program (got "%s").\n' "$SLURP_AWS_CLI" >&2
+    exit 1
+  fi
+  PATH="$(dirname "$SLURP_AWS_CLI"):$PATH"
+  export PATH
+fi
 # Slurp account mode: the Slurp app writes this file when the Mac is connected
 # to a Slurp account. While it exists, the bucket, region and folder come from
 # it and the uploads use short-lived credentials from the Slurp service, so
@@ -338,6 +350,10 @@ notify() {
 # Build the staging helper (helper/slurp-to-s3-stage.c) if it's missing or its
 # source changed. It needs no Full Disk Access of its own: it runs under the launcher.
 build_stage_helper() {
+  if [[ -n "${SLURP_STAGE_BIN:-}" ]]; then
+    [[ -x "$STAGE_BIN" ]] || die "The staging helper $STAGE_BIN is missing. Reinstall Slurp."
+    return 0
+  fi
   local id; id="$(shasum -a 256 <"$STAGE_SRC" | cut -d' ' -f1)"
   if [[ -x "$STAGE_BIN" && "$(cat "$STAGE_BIN.build-id" 2>/dev/null)" == "$id" ]]; then return 0; fi
   xcode-select -p >/dev/null 2>&1 || die "Xcode Command Line Tools are needed. Install them with: xcode-select --install"
