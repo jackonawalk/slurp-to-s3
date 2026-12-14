@@ -56,6 +56,7 @@ SOURCE="${SLURP_SOURCE:-$HOME}"
 RUN_STAMP="$STATE_DIR/$BACKUP_NAME.run-start"            # touched when this run starts
 CHANGE_STAMP="$STATE_DIR/$BACKUP_NAME.last-change-stamp" # mtime = start of last successful run
 FULL_STAMP="$STATE_DIR/$BACKUP_NAME.last-full-sync"      # mtime = start of last successful full sync
+DEST_FILE="$STATE_DIR/$BACKUP_NAME.destination"          # where the last successful full sync went
 CHANGED_TXT="$STATE_DIR/$BACKUP_NAME.last-changed.txt"   # readable list from the latest quick run
 FIND_ERRORS="$STATE_DIR/$BACKUP_NAME.find-errors.txt"    # paths find couldn't read, latest quick run
 STAGING="$STATE_DIR/staging"
@@ -358,6 +359,9 @@ mode=quick; why=""
 if [[ -n "${DRYRUN:-}" ]]; then mode=full; why="dry run"
 elif [[ -n "${FULL:-}" ]]; then mode=full; why="requested"
 elif [[ ! -f "$CHANGE_STAMP" || ! -f "$FULL_STAMP" ]]; then mode=full; why="first backup"
+# The stamps only describe the place they were made for: after a move to
+# another bucket (say, connecting to a Slurp account), sync everything there.
+elif [[ "$(cat "$DEST_FILE" 2>/dev/null)" != "$dest" ]]; then mode=full; why="new destination"
 elif [[ -n "$(find "$FULL_STAMP" -mmin +$(( FULL_SYNC_HOURS * 60 )))" ]]; then mode=full; why="scheduled every ${FULL_SYNC_HOURS}h"
 fi
 
@@ -459,7 +463,10 @@ esac
 # anything modified while the run was in progress is picked up next time.
 if [[ "$status" != "failed" ]]; then
   touch -r "$RUN_STAMP" "$CHANGE_STAMP"
-  if [[ "$mode" == full ]]; then touch -r "$RUN_STAMP" "$FULL_STAMP"; fi
+  if [[ "$mode" == full ]]; then
+    touch -r "$RUN_STAMP" "$FULL_STAMP"
+    printf '%s\n' "$dest" >"$DEST_FILE"
+  fi
 fi
 printf '%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$status" "$rc" "$duration" "$mode" >"$LAST_RUN_FILE"
 record_run "$status" "$mode" "${files_uploaded:-0}" "$duration"
