@@ -188,9 +188,12 @@ keychain_get() { security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$1" -
 
 # Stores a secret without putting it on any process's argv: `security -i` reads
 # the command from stdin, and printf is a bash builtin (no child process).
+# No -T: an item trusts the program that created it, /usr/bin/security, anyway.
+# With -T, updating an item also changes who may read it, and macOS asks for the
+# login password each time (or fails, when the Mac is awake with its lid shut).
 keychain_put() {
   local account="$1" value="$2"
-  printf 'add-generic-password -U -s %s -a %s -l %s -T /usr/bin/security -w %s\n' \
+  printf 'add-generic-password -U -s %s -a %s -l %s -w %s\n' \
     "$KEYCHAIN_SERVICE" "$account" "$KEYCHAIN_SERVICE:$account" "$value" | security -i >/dev/null
   [[ "$(keychain_get "$account")" == "$value" ]] || die "Failed to store '$account' in Keychain."
 }
