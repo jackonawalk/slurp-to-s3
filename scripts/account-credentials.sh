@@ -62,5 +62,8 @@ done
 credentials="$(tr -d '\n' <"$body_file")"
 (( $(seconds_left "$credentials") > 0 )) || die "Slurp returned credentials this script couldn't read."
 # Base64 keeps the JSON's quotes and spaces away from `security -i`.
-keychain_put aws-credentials "$(printf '%s' "$credentials" | base64 | tr -d '\n')"
+# The Keychain copy only saves requests, so a failed save (a locked Keychain, say)
+# doesn't stop the backup. The subshell keeps keychain_put's `die` from exiting here.
+( keychain_put aws-credentials "$(printf '%s' "$credentials" | base64 | tr -d '\n')" ) \
+  || report_event warning credentials.not_cached "Couldn't save credentials in the Keychain."
 printf '%s\n' "$credentials"
