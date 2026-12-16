@@ -212,7 +212,7 @@ if ! shlock -f "$LOCK_FILE" -p $$; then
 fi
 have_lock=1
 
-if [[ "$SKIP_ON_BATTERY" == "true" && -z "${DRYRUN:-}" ]] && pmset -g batt | grep -q "Battery Power"; then
+if [[ "$SKIP_ON_BATTERY" == "true" && -z "${DRYRUN:-}" ]] && grep -q "Battery Power" < <(pmset -g batt); then
   log "On battery power and SKIP_ON_BATTERY=true; skipping."
   exit 0
 fi
