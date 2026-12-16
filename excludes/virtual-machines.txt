@@ -1,8 +1,6 @@
 # Virtual machines and containers (huge, rebuildable)
 Library/Containers/com.docker.docker/*
 Library/Group Containers/group.com.docker/*
-Library/Application Support/Claude/vm_bundles/*
-Library/Application Support/Claude/claude-code-vm/*
 *.vmdk
 *.qcow2
 *.vdi

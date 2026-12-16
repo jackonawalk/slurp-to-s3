@@ -1,0 +1,16 @@
+# AI apps: programs, models and virtual machines they download for themselves
+# Keeps what these apps store in ~/Library about your work: chats, sessions and
+# settings. Tools and data in hidden folders (~/.claude, ~/.codex, ~/.ollama ...)
+# are skipped by hidden-folders.txt. The apps' caches are in caches.txt.
+
+# Claude: copies of Claude Code and the virtual machines its agents run in.
+Library/Application Support/Claude/claude-code/*
+Library/Application Support/Claude/claude-code-vm/*
+Library/Application Support/Claude/vm_bundles/*
+# Coding agents downloaded by editors (Delta, Zed, Xcode).
+Library/Application Support/Delta/acp/*
+Library/Application Support/Zed/external_agents/*
+Library/Developer/Xcode/CodingAssistant/Agents/*
+# Speech-to-text models for meeting notes (Granola, Zoom).
+Library/Application Support/Granola/local-asr/*
+Library/Application Support/zoom.us/asr/*

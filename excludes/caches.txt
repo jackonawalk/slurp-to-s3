@@ -10,6 +10,21 @@ Library/Application Support/*/Code Cache/*
 Library/Application Support/*/GPUCache/*
 Library/Application Support/*/CachedData/*
 Library/Application Support/*/Service Worker/CacheStorage/*
+# More caches of Chromium browsers and Electron apps: web content (Claude alone
+# keeps 50,000 files here), compiled graphics code and compression dictionaries.
+Library/Application Support/*/Cache.noindex/*
+Library/Application Support/*/Shared Dictionary/*
+Library/Application Support/*/GraphiteDawnCache/*
+Library/Application Support/*/Dawn*Cache/*
+Library/Application Support/*/GPUPersistentCache/*
+Library/Application Support/*/ShaderCache/*
+Library/Application Support/*/GrShaderCache/*
+# Parts those browsers download and keep up to date by themselves.
+Library/Application Support/*/Safe Browsing/*
+Library/Application Support/*/CertificateRevocation/*
+Library/Application Support/*/WasmTtsEngine/*
+Library/Application Support/*/component_crx_cache/*
+Library/Application Support/*/extensions_crx_cache/*
 Library/Application Support/com.apple.wallpaper/aerials/*
 *.DS_Store
 # Messages' link and attachment previews.

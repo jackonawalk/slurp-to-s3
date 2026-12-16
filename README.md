@@ -113,11 +113,13 @@ The backup user's access key is created by `scripts/setup-credentials.sh` and go
 **The rule:** back up everything you created. Skip only what can be re-downloaded or regenerated, plus useless system churn. Your whole home folder is backed up **except** the patterns in [`excludes/`](excludes/), one file per kind of exclusion:
 
 - Package-manager folders (`node_modules`, virtualenvs, `vendor`, language caches)
-- Installed software: `~/Applications`, `pip --user` packages, conda, the Android SDK, JetBrains plugins, and the runtimes and tools apps download for themselves (Laravel Herd's PHP and Node, Zed's language servers, Claude Code's binaries), and installers (`.dmg`, `.xip`, `.pkg`). Homebrew installs to `/opt/homebrew`, outside your home folder, so it's never included.
-- Caches, logs and Trash, including Messages previews, browser network caches, Music artwork and macOS background-service data
+- Installed software: `~/Applications`, `pip --user` packages, conda, the Android SDK, JetBrains plugins, and the runtimes and tools apps download for themselves (Laravel Herd's PHP and Node, Zed's language servers, Google's updater), and installers (`.dmg`, `.xip`, `.pkg`). Homebrew installs to `/opt/homebrew`, outside your home folder, so it's never included.
+- What AI apps download for themselves: coding agents, speech models and virtual machines (Claude, Delta, Zed, Xcode, Granola, Zoom). Chats, sessions and settings these apps keep in `~/Library` are backed up; those in hidden folders such as `~/.claude` are not (see below).
+- Caches, logs and Trash, including Messages previews, browser and Electron app caches, Music artwork and macOS background-service data
 - What Photos rebuilds from your originals: its search index, thumbnails and previews, and "Shared with You" copies of photos from Messages. Your originals, edits and library database are kept.
 - Apps whose data is a copy of what's on their servers (Slack)
-- Build output (Xcode DerivedData, Rust `target/`, `.next`, …)
+- Build output (Xcode DerivedData, Rust `target/`, `.next`, …), and Laravel's compiled views and debug output
+- A few macOS settings and speech files that no app is allowed to read
 - Docker, VM and container images
 - Hidden folders at any depth (`~/.cache`, `~/.npm`, `~/.cursor`, a project's `.venv`, …). This includes **`.git` inside each project**, so commits you haven't pushed are not backed up, and `~/.ssh`, `~/.aws` and `~/.config`. Delete `excludes/hidden-folders.txt` to back those up. Hidden files (`.zshrc`, `.gitconfig`, `.env`) are still backed up.
 

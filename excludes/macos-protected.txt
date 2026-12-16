@@ -1,0 +1,5 @@
+# macOS files that no app may read, even with Full Disk Access
+# Trying only marks the backup as partly done. macOS recreates them.
+Library/Group Containers/group.com.apple.secure-control-center-preferences/*
+# Siri's compiled speech models.
+Library/Group Containers/group.com.apple.CoreSpeech/Caches/*
