@@ -5,6 +5,15 @@
 */vendor/*
 */target/debug/*
 */target/release/*
+*/npm-cache/*
+# Laravel: compiled views, caches, and the debug output of local requests.
+# Keeps storage/app (uploads) and storage/logs.
+*/storage/framework/cache/*
+*/storage/framework/sessions/*
+*/storage/framework/testing/*
+*/storage/framework/views/*
+*/storage/debugbar/*
+*/storage/inertia-devtools/*
 # Xcode build products and simulators (rebuildable). Keeps Xcode/UserData
 # (your settings, snippets) and Xcode/Archives (built app archives).
 Library/Developer/Xcode/DerivedData/*
