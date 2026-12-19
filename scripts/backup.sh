@@ -217,6 +217,10 @@ if [[ "$SKIP_ON_BATTERY" == "true" && -z "${DRYRUN:-}" ]] && grep -q "Battery Po
   exit 0
 fi
 
+# Keep the Mac from idle sleeping until this run ends. The display can still
+# sleep, and closing the lid still sleeps the Mac.
+caffeinate -i -w $$ &
+
 # Full Disk Access check: without it macOS silently hides Desktop/Documents/etc.
 # from background jobs and they would never be backed up.
 # Skipped for test runs (SLURP_SOURCE set): they aren't backing up $HOME, and
@@ -300,14 +304,14 @@ list_files() {
 
 # ---- staging: helper/slurp-to-s3-stage.c does the per-file work ----
 # stage <link|clone|size> <list> [start count]: run the helper on a list from
-# list_files. Sets h_done h_failed h_bytes h_end. Files that couldn't be
+# list_files. Sets h_done h_bytes h_end. Files that couldn't be
 # staged are appended to $STAGE_EVENTS.
 stage() {
   local out events="$STAGE_EVENTS"
   if [[ "$1" == size ]]; then events=/dev/null; fi   # clone reports the same files again
   out="$("$STAGE_BIN" "$1" "$SOURCE" "$STAGING" "${3:-0}" "${4:-0}" <"$2" 2>>"$events")" \
     || die "The staging helper failed ($STAGE_BIN). Run 'make install' to rebuild it."
-  read -r h_done h_failed h_bytes h_end <<<"$out"
+  read -r h_done _ h_bytes h_end <<<"$out"   # _ = files that failed (see $STAGE_EVENTS)
 }
 
 # Upload every file in list $1: clone a batch of $BATCH_FILES into $STAGING
@@ -315,9 +319,9 @@ stage() {
 # written can't upload half-changed), `aws s3 cp` it, clear it, repeat.
 # Batches keep the space clones can hold on to small. Run from inside the
 # staging folder so the CLI prints home-relative paths. No --delete anywhere:
-# files removed from this Mac stay in S3. caffeinate -i: don't let idle sleep
-# pause a long upload (closing the lid still sleeps).
-# Sets $files_uploaded and $stage_failed; returns the worst AWS CLI exit code.
+# files removed from this Mac stay in S3.
+# Sets $files_uploaded and $attempted; returns the AWS CLI's exit code if it
+# hit an error (2 only means it skipped files it couldn't read; that's fine).
 upload_files() {
   local list="$1" pos=0 r worst=0 batch_bytes   # not "start": that's the run's start time
   : >"$UPLOADED_TXT"
@@ -326,12 +330,12 @@ upload_files() {
   while :; do
     clear_staging; mkdir -p "$STAGING"
     stage clone "$list" "$pos" "$BATCH_FILES"
-    stage_failed=$((stage_failed + h_failed)); batch_bytes=$h_bytes
+    batch_bytes=$h_bytes
     if (( h_done > 0 )); then
-      r=0
-      ( cd "$STAGING" && caffeinate -i aws s3 cp . "$dest" --recursive "${upload_args[@]}" ) 2>&1 | track_upload || r=$?
+      attempted=$((attempted + h_done)); r=0
+      ( cd "$STAGING" && aws s3 cp . "$dest" --recursive "${upload_args[@]}" ) 2>&1 | track_upload || r=$?
       files_uploaded=$((files_uploaded + $(cat "$UPLOAD_COUNT" 2>/dev/null || echo 0)))
-      if (( r != 0 && r != 2 )); then worst=$r; elif (( r == 2 && worst == 0 )); then worst=2; fi
+      if (( r != 0 && r != 2 )); then worst=$r; fi
     fi
     up_done=$((up_done + batch_bytes))
     if (( h_end == 1 )); then break; fi
@@ -341,12 +345,13 @@ upload_files() {
   return "$worst"
 }
 
-# Log the files that couldn't be read; they make the run partial.
+# Log the files that couldn't be staged: deleted since they were listed,
+# unreadable, or off limits to Slurp. They are skipped and don't count against
+# the run. Sets $skipped.
 report_staging() {
-  local fails
-  fails=$(grep -c '^FAIL' "$STAGE_EVENTS" || true)
-  if (( fails > 0 )); then
-    log "$fails file(s) couldn't be read; the next full sync will retry them. First 10 (full list: $STAGE_EVENTS):"
+  skipped=$(grep -c '^FAIL' "$STAGE_EVENTS" || true)
+  if (( skipped > 0 )); then
+    log "$skipped file(s) skipped: deleted, or couldn't be read. First 10 (full list: $STAGE_EVENTS):"
     # One awk, no `| head`: head exiting early would SIGPIPE grep and, under
     # pipefail, abort the whole run (exit 141).
     awk -F'\t' '$1 == "FAIL" && n++ < 10 { print "    " $2 " (" $3 ")" }' "$STAGE_EVENTS"
@@ -365,7 +370,7 @@ elif [[ "$(cat "$DEST_FILE" 2>/dev/null)" != "$dest" ]]; then mode=full; why="ne
 elif [[ -n "$(find "$FULL_STAMP" -mmin +$(( FULL_SYNC_HOURS * 60 )))" ]]; then mode=full; why="scheduled every ${FULL_SYNC_HOURS}h"
 fi
 
-rc=0; files_uploaded=0; stage_failed=0; up_total=0
+rc=0; files_uploaded=0; attempted=0; up_total=0
 : >"$STAGE_EVENTS"
 : >"$UPLOAD_FAILURES"
 if [[ "$mode" == quick ]]; then
@@ -393,9 +398,8 @@ if [[ "$mode" == full ]]; then
   # listing, nothing uploaded. Those files then go through upload_files.
   clear_staging; mkdir -p "$STAGING"
   stage link "$CHANGED_LIST"
-  stage_failed=$((stage_failed + h_failed))
   compare_rc=0
-  ( cd "$STAGING" && caffeinate -i aws s3 sync . "$dest" "${upload_args[@]}" --dryrun --no-progress ) \
+  ( cd "$STAGING" && aws s3 sync . "$dest" "${upload_args[@]}" --dryrun --no-progress ) \
     >"$COMPARE_OUT" 2>&1 || compare_rc=$?
   clear_staging
   # "(dryrun) upload: <path> to s3://..." -> the upload list. Anything else the
@@ -418,13 +422,12 @@ if [[ "$mode" == full ]]; then
   ' "$COMPARE_OUT"
   tr '\n' '\0' <"$UPLOAD_LIST.txt" >"$UPLOAD_LIST"
   to_upload=$(wc -l <"$UPLOAD_LIST.txt" | tr -d ' ')
+  # 2 = the CLI skipped files it couldn't read (warnings above); that's fine.
   if (( compare_rc != 0 && compare_rc != 2 )); then
     log "Comparing with the bucket FAILED (exit $compare_rc); nothing uploaded this run."
     rc=$compare_rc; to_upload=0
   else
     log "$to_upload of $listed file(s) need uploading."
-    # 2 = the CLI skipped some files (warnings above): the run is partial.
-    if (( compare_rc == 2 && rc == 0 )); then rc=2; fi
   fi
 
   # ---- dry run: preview, upload nothing ----
@@ -443,25 +446,37 @@ if [[ "$mode" == full ]]; then
   if (( to_upload > 0 )); then upload_files "$UPLOAD_LIST" || rc=$?; fi
 fi
 
-# Files that vanished or couldn't be read make the run partial; the next full
-# sync tries them again.
 report_staging
-if (( stage_failed > 0 )) && (( rc == 0 )); then rc=2; fi
 
 secs=$(( $(date +%s) - start ))
 duration="$((secs / 3600))h$(( (secs % 3600) / 60 ))m$((secs % 60))s"
 label="$mode${files_uploaded:+, $files_uploaded file(s)}"
 
-case $rc in
-  0) status="ok";      log "Backup ($label) finished in $duration." ;;
-  2) status="partial"; log "Backup ($label) finished in $duration; some files were skipped (see above)." ;;
-  *) status="failed";  log "Backup ($label) FAILED after $duration (exit $rc)."
-     notify "slurp-to-s3 backup failed" "Exit $rc. See $LOG_FILE" ;;
+# Files change constantly, so the bar for calling a run failed or partial is
+# high. Failed: it couldn't work at all (the bucket couldn't be reached, or
+# uploads hit errors and nothing got through). Partial: errors left more than
+# 1 file in 20 behind. Otherwise it's fine, and the next full sync picks up
+# the stragglers.
+missing=$(( attempted - files_uploaded ))
+if (( rc == 0 )); then status="ok"
+elif (( files_uploaded == 0 )); then status="failed"
+elif (( missing * 20 > attempted )); then status="partial"
+else status="ok"
+fi
+if (( rc != 0 && missing > 0 )) && [[ "$status" != failed ]]; then
+  log "$missing of $attempted file(s) didn't upload (errors above); they will be retried."
+fi
+case $status in
+  ok)      log "Backup ($label) finished in $duration." ;;
+  partial) log "Backup ($label) finished in $duration, but many files didn't upload; the next run retries." ;;
+  *)       log "Backup ($label) FAILED after $duration (exit $rc)."
+           notify "slurp-to-s3 backup failed" "Exit $rc. See $LOG_FILE" ;;
 esac
 
 # Advance the change stamp only after success, to this run's START time, so
 # anything modified while the run was in progress is picked up next time.
-if [[ "$status" != "failed" ]]; then
+# A partial run leaves it, so the next run goes over the same files again.
+if [[ "$status" == "ok" ]]; then
   touch -r "$RUN_STAMP" "$CHANGE_STAMP"
   if [[ "$mode" == full ]]; then
     touch -r "$RUN_STAMP" "$FULL_STAMP"
@@ -482,7 +497,7 @@ esac
 report_event "$report_level" backup.finished "Backup ($mode) $status." \
   status="$status" mode="$mode" reason="$why" exit_code="$rc" resumed="$resuming" \
   files_found="${listed:-0}" files_uploaded="${files_uploaded:-0}" bytes_to_upload="${up_total:-0}" \
-  duration_seconds="$secs" failed_uploads="$failed_uploads" unreadable_files="$stage_failed" \
+  duration_seconds="$secs" failed_uploads="$failed_uploads" unreadable_files="$skipped" \
   skipped_by_aws="${skipped_by_aws:-0}"
 if (( failed_uploads > 0 )); then
   report_event warning upload.failures "Some files failed to upload." count="$failed_uploads" \

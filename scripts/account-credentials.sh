@@ -34,12 +34,13 @@ fi
 token="$(keychain_get computer-token)" || die "This Mac's Slurp token isn't in the Keychain. Reconnect it from the Slurp menu."
 
 # The token goes to curl on stdin, so it never appears in a process's arguments.
-# A bucket that is still being set up answers 409; wait for it.
+# A bucket that is still being set up answers 409; wait for it. curl itself
+# retries a dropped network or a server error (say, during a deploy).
 body_file="$(mktemp)"
 trap 'rm -f "$body_file"' EXIT
 for attempt in 1 2 3 4 5 6 7 8 9 10; do
   code="$(printf 'Authorization: Bearer %s\n' "$token" \
-    | curl -sS --max-time 30 -o "$body_file" -w '%{http_code}' -X POST \
+    | curl -sS --max-time 30 --retry 3 --retry-all-errors --retry-delay 5 -o "$body_file" -w '%{http_code}' -X POST \
         -H @- -H 'Accept: application/json' "$ACCOUNT_API_URL/api/computer/credentials")" \
     || { report_event error credentials.failed "Couldn't reach the Slurp service for credentials." http_status=0
          die "Couldn't reach $ACCOUNT_API_URL."; }
