@@ -27,6 +27,7 @@ EOF
 
 load_config
 load_state
+if encrypted_mode; then die "This backup is encrypted, and restoring encrypted backups isn't available here yet."; fi
 
 mode=latest; at=""; to=""; machine="$BACKUP_NAME"; target=""
 while (( $# )); do

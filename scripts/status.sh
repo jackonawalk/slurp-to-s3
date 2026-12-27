@@ -7,7 +7,9 @@ load_config
 echo "$(bold "Machine:")  $BACKUP_NAME"
 if account_mode; then
   load_state
-  echo "$(bold "Bucket:")   s3://$BUCKET/$BACKUP_NAME/home"
+  echo "$(bold "Bucket:")   $(remote_root "$BACKUP_NAME") (encrypted)"
+  if keychain_get encryption-password >/dev/null; then ok "Encryption key present in Keychain"
+  else warn "No encryption key in the Keychain (open Slurp to finish setting it up)"; fi
   if have_backup_credentials; then ok "Connected to a Slurp account ($ACCOUNT_API_URL)"
   else warn "Slurp account set up, but this Mac's token isn't in the Keychain (reconnect from the Slurp menu)"; fi
 else
