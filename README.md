@@ -175,12 +175,34 @@ No AWS key is stored in this mode. The AWS CLI runs
 Keychain) for credentials that last an hour and only reach this Mac's folder.
 Set `SLURP_ACCOUNT=0` to ignore `account.env` and use your own stack.
 
+### Encryption
+
+In this mode every file is encrypted on the Mac before it is uploaded, its
+contents and its name, so nobody but the account's owner can read the backup:
+not Slurp, and not Amazon. [rclone](https://rclone.org) does the encrypting
+and uploading in place of the AWS CLI, in its open
+[crypt](https://rclone.org/crypt/) format. The key is made by the Slurp app
+and kept in the Keychain (`encryption-password` and `encryption-salt`); the
+Slurp service never has it. **If the key is lost, the backup can't be read.**
+
+Files go to `<folder>/encrypted` in the bucket, still one object per file, so
+versions and retention work as before. What can still be seen in the bucket:
+how the folders are laid out, roughly how big each file is, when it was
+uploaded, and that two files share a name.
+
+A full sync decides what to upload a little differently here: a file is
+uploaded if the bucket lacks it or its copy was uploaded before the file last
+changed. A file swapped for an older one of a different size is not noticed.
+
+`scripts/restore.sh` can't read encrypted backups yet.
+
 The app runs these scripts from inside itself, so its users need neither the
 AWS CLI nor a compiler. It sets three variables, which also work without it:
 
 | Variable | What it does |
 |---|---|
 | `SLURP_AWS_CLI` | Path to the `aws` program to use instead of the one on `PATH`. `scripts/install-aws-cli.sh [folder]` downloads Amazon's AWS CLI for the current user, with no admin password. It checks a pinned version, its checksum and Amazon's notarized signature, then prints the path. |
+| `SLURP_RCLONE` | Path to the `rclone` program to use instead of the one on `PATH`. `scripts/install-rclone.sh [folder]` downloads a pinned version for the current user and checks its checksum, then prints the path. The AWS CLI isn't needed for backups in this mode. |
 | `SLURP_STAGE_BIN` | A prebuilt staging helper, so `helper/slurp-to-s3-stage.c` isn't compiled. |
 | `SLURP_VARIANT` | A second, separate setup beside the normal one (the app's development build). |
 

@@ -48,6 +48,13 @@ if [[ -n "${SLURP_AWS_CLI:-}" ]]; then
   PATH="$(dirname "$SLURP_AWS_CLI"):$PATH"
   export PATH
 fi
+# SLURP_RCLONE: the rclone program that encrypts and uploads in Slurp account
+# mode (default: the one on PATH). scripts/install-rclone.sh downloads it.
+RCLONE="${SLURP_RCLONE:-rclone}"
+if [[ -n "${SLURP_RCLONE:-}" && ( "$(basename "$SLURP_RCLONE")" != rclone || ! -x "$SLURP_RCLONE" ) ]]; then
+  printf '✗ SLURP_RCLONE must point to an rclone program (got "%s").\n' "$SLURP_RCLONE" >&2
+  exit 1
+fi
 # Slurp account mode: the Slurp app writes this file when the Mac is connected
 # to a Slurp account. While it exists, the bucket, region and folder come from
 # it and the uploads use short-lived credentials from the Slurp service, so
@@ -229,9 +236,47 @@ use_account_credentials() {
   unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
   local cfg="$STATE_DIR/aws-account-config"
   mkdir -p "$STATE_DIR"
-  printf '[default]\nregion = %s\ncredential_process = "%s"\n' "$REGION" "$ACCOUNT_CREDENTIALS_HELPER" >"$cfg"
+  # Spaces in the helper's path are escaped, not quoted: rclone's AWS SDK runs
+  # the line through a shell without the quotes, and the AWS CLI accepts both.
+  printf '[default]\nregion = %s\ncredential_process = %s\n' "$REGION" "${ACCOUNT_CREDENTIALS_HELPER// /\\ }" >"$cfg"
   export AWS_CONFIG_FILE="$cfg" AWS_SHARED_CREDENTIALS_FILE=/dev/null
   export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+}
+
+# ---------- encryption (Slurp account mode) ----------
+# In Slurp account mode every file is encrypted on this Mac before it is
+# uploaded, contents and name, with rclone's crypt format. The key is made by
+# the Slurp app and kept in the Keychain; the Slurp service never has it, so
+# nobody but the account's owner can read the backup. Files go to
+# <folder>/encrypted in the bucket, one object per file.
+encrypted_mode() { account_mode; }
+
+require_rclone() {
+  command -v "$RCLONE" >/dev/null 2>&1 || die "rclone not found. Run scripts/install-rclone.sh, or reinstall Slurp."
+}
+
+# Points rclone at this Mac's encrypted folder as the remote "slurp:". All of
+# rclone's settings come from the environment set here; it reads no config
+# file. Call use_backup_credentials first. Never run this with tracing on.
+use_encryption() {
+  require_rclone
+  local password salt
+  if ! { password="$(keychain_get encryption-password)" && salt="$(keychain_get encryption-salt)"; }; then
+    die "This Mac has no encryption key yet. Open Slurp to finish setting it up."
+  fi
+  : >"$STATE_DIR/rclone.conf"
+  export RCLONE_CONFIG="$STATE_DIR/rclone.conf"
+  export RCLONE_CONFIG_SLURPS3_TYPE=s3 RCLONE_CONFIG_SLURPS3_PROVIDER=AWS RCLONE_CONFIG_SLURPS3_ENV_AUTH=true
+  export RCLONE_CONFIG_SLURPS3_REGION="$REGION" RCLONE_CONFIG_SLURPS3_STORAGE_CLASS=INTELLIGENT_TIERING
+  # The bucket exists already, and this Mac isn't allowed to create or check one.
+  export RCLONE_CONFIG_SLURPS3_NO_CHECK_BUCKET=true
+  export RCLONE_CONFIG_SLURP_TYPE=crypt RCLONE_CONFIG_SLURP_REMOTE="slurps3:$BUCKET/$BACKUP_NAME/encrypted"
+  # base64 names are shorter than the default, so long paths still fit in S3's key limit.
+  export RCLONE_CONFIG_SLURP_FILENAME_ENCODING=base64
+  # rclone wants its passwords "obscured"; they go in on stdin, never as arguments.
+  RCLONE_CONFIG_SLURP_PASSWORD="$(printf '%s' "$password" | "$RCLONE" obscure -)" || die "rclone couldn't read the encryption key."
+  RCLONE_CONFIG_SLURP_PASSWORD2="$(printf '%s' "$salt" | "$RCLONE" obscure -)" || die "rclone couldn't read the encryption key."
+  export RCLONE_CONFIG_SLURP_PASSWORD RCLONE_CONFIG_SLURP_PASSWORD2
 }
 
 # For restores: prefer the backup key, fall back to the admin profile (e.g. on a
@@ -337,13 +382,17 @@ redact_credentials() {
   /usr/bin/perl -pe '
     s/(\bauthorization\b["\x27]?\s*[:=]\s*).*/$1\[redacted\]/i;
     s/(\b(?:x-amz-security-token|aws_session_token|aws_secret_access_key|sessiontoken|secretaccesskey|session_token|secret_access_key)\b["\x27]?\s*[:=]\s*b?["\x27]?)[^\s"\x27,}]+/$1\[redacted\]/ig;
+    s/(\bRCLONE_CONFIG_[A-Z0-9_]*PASSWORD2?\b["\x27]?\s*[:=]\s*["\x27]?)[^\s"\x27,}]+/$1\[redacted\]/g;
     s/IQoJb3JpZ2lu[A-Za-z0-9\/+=%]+/\[redacted\]/g;
     s/\bBearer\s+\S+/Bearer \[redacted\]/ig;
     s/\b\d+\|[A-Za-z0-9]{40,}\b/\[redacted\]/g;
   '
 }
 
-remote_root() { printf 's3://%s/%s/home' "$BUCKET" "$1"; }
+# Where a machine's files live in the bucket: encrypted in Slurp account mode.
+remote_root() {
+  if encrypted_mode; then printf 's3://%s/%s/encrypted' "$BUCKET" "$1"; else printf 's3://%s/%s/home' "$BUCKET" "$1"; fi
+}
 
 notify() {
   # Best effort macOS notification; never fail the caller.

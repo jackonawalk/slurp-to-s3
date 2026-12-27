@@ -1,0 +1,4 @@
+# The copy of the recovery key that the Slurp app saves to the Desktop. A
+# backup can't be read without the key, so a copy inside the backup helps
+# nobody. Matched wherever the file is moved to, as long as it keeps its name.
+*Slurp Recovery Key*.txt

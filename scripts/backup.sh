@@ -5,6 +5,8 @@
 # them); the AWS CLI does the uploading. Both modes upload the same way: the
 # files are APFS-cloned into a staging folder in batches (instant, no extra
 # space, frozen at that moment) and sent with `aws s3 cp`.
+# In Slurp account mode rclone takes the AWS CLI's place: it encrypts each
+# file's contents and name on this Mac before uploading (see lib.sh).
 #   quick (most runs)  uploads files modified since the last successful run.
 #                      No bucket listing, nearly no CPU.
 #   full               compares every file with the bucket first (`aws s3 sync
@@ -106,7 +108,8 @@ record_run() {     # $1 status, $2 mode, $3 files uploaded, $4 duration
   fi
 }
 
-# Read the AWS CLI's output as it uploads. Errors and warnings pass through to
+# Read the AWS CLI's output as it uploads (or rclone's, in Slurp account mode:
+# the second set of patterns). Errors and warnings pass through to
 # the log; per-file "upload:" lines are counted (for the run history) and the
 # last two names kept for the menu bar (a first backup would add
 # hundreds of thousands of lines); "Completed ..." progress lines refresh
@@ -156,6 +159,22 @@ track_upload() {
       while ((j = index(substr(l, i + 1), " to s3://")) > 0) i += j
       if (i > 0) { p = substr(l, 1, i - 1); sub(/^\.\//, "", p); j2 = j1; j1 = js(p); print p >> uploadedfile }
       write(0); next
+    }
+    # rclone: every line starts "2026/12/27 07:31:32 LEVEL : " (28 characters).
+    /^[0-9\/]+ [0-9:]+ INFO  : .*: Copied \((new|replaced existing)\)$/ {   # Documents/notes.txt: Copied (new)
+      up++; p = substr($0, 29); sub(/: Copied \([a-z ]+\)$/, "", p); j2 = j1; j1 = js(p); print p >> uploadedfile
+      write(0); next
+    }
+    /^[0-9\/]+ [0-9:]+ INFO  : +[0-9.]+ [KMGTP]?i?B \/ / {   # 29.235 MiB / 162.129 MiB, 18%, 499.012 KiB/s, ETA 4m32s
+      l = substr($0, 29); sub(/^ +/, "", l); i = index(l, " / "); done = bytes(substr(l, 1, i - 1))
+      split(substr(l, i + 3), part, ", "); total = bytes(part[1]); est = 0; speed = part[3]
+      write(0); next
+    }
+    /^[0-9\/]+ [0-9:]+ ERROR : .*: Failed to copy: / {   # the reason, as for the AWS CLI below
+      r = "other"
+      if ((i = index($0, "api error ")) > 0) { r = substr($0, i + 10); sub(/:.*/, "", r) }
+      else if ($0 ~ /dial tcp|connection reset|timeout|no such host|broken pipe|unexpected EOF/) r = "connection"
+      gsub(/[^A-Za-z0-9_]/, "", r); print r >> failfile
     }
     /^[[:space:]]*$/ { next }
     /^upload failed: / {   # keep just the reason, for the report: the AWS error code, or "connection"
@@ -240,6 +259,7 @@ fi
 # Never trace the Keychain secret into the log.
 { set +x; } 2>/dev/null
 use_backup_credentials
+if encrypted_mode; then use_encryption; fi
 [[ "${SLURP_DEBUG:-0}" != 0 ]] && set -x
 
 # ---- excludes: `find` skips these; the AWS CLI only ever sees what find lists ----
@@ -257,10 +277,17 @@ done
 dest="$(remote_root "$BACKUP_NAME")"
 upload_args=(--storage-class INTELLIGENT_TIERING)
 [[ "${SLURP_DEBUG:-0}" == 2 ]] && upload_args+=(--debug)
+# rclone, in Slurp account mode. --no-check-dest: these files were already
+# chosen for upload, so don't look at the bucket again. --retries 1: rclone
+# still retries each failed request, but doesn't start the whole batch over.
+rclone_args=(--no-check-dest --retries 1 --transfers 8 --stats 2s --stats-one-line -v)
+[[ "${SLURP_DEBUG:-0}" == 2 ]] && rclone_args+=(-vv)
+if encrypted_mode; then uploader="$("$RCLONE" version | head -n 1 | tr ' ' '/'), encrypted"
+else uploader="$(aws --version 2>&1 | cut -d' ' -f1)"; fi
 
 # ---- one context line per run: answers "what was it running with?" ----
 version="$(cli_version)"
-log "Run started: slurp-to-s3 $version | $(aws --version 2>&1 | cut -d' ' -f1) | by $launched_by (pid $$) |" \
+log "Run started: slurp-to-s3 $version | $uploader | by $launched_by (pid $$) |" \
     "$SOURCE -> $dest | full sync every ${FULL_SYNC_HOURS}h | ${#patterns[@]} excludes"
 
 touch "$RUN_STAMP"
@@ -316,12 +343,13 @@ stage() {
 
 # Upload every file in list $1: clone a batch of $BATCH_FILES into $STAGING
 # (APFS clones: instant, no extra space, frozen at that moment so a file being
-# written can't upload half-changed), `aws s3 cp` it, clear it, repeat.
+# written can't upload half-changed), `aws s3 cp` it (or, encrypted, `rclone
+# copy` it), clear it, repeat.
 # Batches keep the space clones can hold on to small. Run from inside the
 # staging folder so the CLI prints home-relative paths. No --delete anywhere:
 # files removed from this Mac stay in S3.
-# Sets $files_uploaded and $attempted; returns the AWS CLI's exit code if it
-# hit an error (2 only means it skipped files it couldn't read; that's fine).
+# Sets $files_uploaded and $attempted; returns the uploader's exit code if it
+# hit an error.
 upload_files() {
   local list="$1" pos=0 r worst=0 batch_bytes   # not "start": that's the run's start time
   : >"$UPLOADED_TXT"
@@ -333,9 +361,14 @@ upload_files() {
     batch_bytes=$h_bytes
     if (( h_done > 0 )); then
       attempted=$((attempted + h_done)); r=0
-      ( cd "$STAGING" && aws s3 cp . "$dest" --recursive "${upload_args[@]}" ) 2>&1 | track_upload || r=$?
+      if encrypted_mode; then
+        "$RCLONE" copy "$STAGING" slurp: "${rclone_args[@]}" 2>&1 | track_upload || r=$?
+      else
+        ( cd "$STAGING" && aws s3 cp . "$dest" --recursive "${upload_args[@]}" ) 2>&1 | track_upload || r=$?
+        if (( r == 2 )); then r=0; fi   # the AWS CLI skipped files it couldn't read; that's fine
+      fi
       files_uploaded=$((files_uploaded + $(cat "$UPLOAD_COUNT" 2>/dev/null || echo 0)))
-      if (( r != 0 && r != 2 )); then worst=$r; fi
+      if (( r != 0 )); then worst=$r; fi
     fi
     up_done=$((up_done + batch_bytes))
     if (( h_end == 1 )); then break; fi
@@ -396,11 +429,25 @@ if [[ "$mode" == full ]]; then
   # Compare: symlink every file into $STAGING and let `aws s3 sync --dryrun`
   # list the ones the bucket is missing or has an older copy of. One bucket
   # listing, nothing uploaded. Those files then go through upload_files.
+  # Encrypted, `rclone copy --dry-run` does the same job: a file needs
+  # uploading if the bucket lacks it or its copy was uploaded before the file
+  # last changed (--update with --use-server-modtime).
   clear_staging; mkdir -p "$STAGING"
   stage link "$CHANGED_LIST"
   compare_rc=0
-  ( cd "$STAGING" && aws s3 sync . "$dest" "${upload_args[@]}" --dryrun --no-progress ) \
-    >"$COMPARE_OUT" 2>&1 || compare_rc=$?
+  if encrypted_mode; then
+    "$RCLONE" copy "$STAGING" slurp: --copy-links --dry-run --update --use-server-modtime --fast-list --stats 0 \
+      >"$COMPARE_OUT" 2>&1 || compare_rc=$?
+    # A file deleted since it was listed leaves a dangling link, which rclone
+    # counts as an error. If the comparison finished and that's all that went
+    # wrong, it worked.
+    other_errors=$(awk '/^[0-9\/]+ [0-9:]+ (ERROR |CRITICAL): / && !/Listing error: symlink: |not attempting retries/ { n++ } END { print n + 0 }' "$COMPARE_OUT")
+    if (( compare_rc != 0 && other_errors == 0 )) && grep -q '^Elapsed time:' "$COMPARE_OUT"; then compare_rc=0; fi
+  else
+    ( cd "$STAGING" && aws s3 sync . "$dest" "${upload_args[@]}" --dryrun --no-progress ) \
+      >"$COMPARE_OUT" 2>&1 || compare_rc=$?
+    if (( compare_rc == 2 )); then compare_rc=0; fi   # the CLI skipped files it couldn't read; that's fine
+  fi
   clear_staging
   # "(dryrun) upload: <path> to s3://..." -> the upload list. Anything else the
   # CLI said (warnings) goes to the log, with home-relative paths.
@@ -412,6 +459,12 @@ if [[ "$mode" == full ]]; then
       if (i > 0) { p = substr(l, 1, i - 1); sub(/^\.\//, "", p); print src p > out }
       next
     }
+    # rclone: "2026/12/27 07:31:31 NOTICE: <path>: Skipped copy as --dry-run is set (size 9)"
+    /^[0-9\/]+ [0-9:]+ NOTICE: .*: Skipped copy as --dry-run is set \(size [^)]*\)$/ {
+      p = substr($0, 29); sub(/: Skipped copy as --dry-run is set \(size [^)]*\)$/, "", p); print src p > out
+      next
+    }
+    /^[0-9\/]+ [0-9:]+ NOTICE: $/ || /^(Transferred|Checks|Errors|Elapsed time):/ { next }   # the closing summary from rclone
     /^[[:space:]]*$/ { next }
     {
       line = $0
@@ -422,8 +475,7 @@ if [[ "$mode" == full ]]; then
   ' "$COMPARE_OUT"
   tr '\n' '\0' <"$UPLOAD_LIST.txt" >"$UPLOAD_LIST"
   to_upload=$(wc -l <"$UPLOAD_LIST.txt" | tr -d ' ')
-  # 2 = the CLI skipped files it couldn't read (warnings above); that's fine.
-  if (( compare_rc != 0 && compare_rc != 2 )); then
+  if (( compare_rc != 0 )); then
     log "Comparing with the bucket FAILED (exit $compare_rc); nothing uploaded this run."
     rc=$compare_rc; to_upload=0
   else
